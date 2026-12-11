@@ -694,7 +694,9 @@ export class HttpTransport {
 				if (param_headers !== undefined) {
 					validate_parameter_headers(
 						request.headers,
-						param_headers.inputSchema,
+						/** @type {Record<string, unknown>} */ (
+							param_headers.inputSchema
+						),
 						param_headers.arguments,
 					);
 				}

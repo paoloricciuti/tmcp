@@ -375,7 +375,8 @@ export type MethodOptions<TParams = any> = {
  * `Mcp-Param-*` HTTP headers must match.
  */
 export type McpParamHeaders = {
-	inputSchema: Record<string, unknown>;
+	/** For example the result of `api.toJsonSchema()`. */
+	inputSchema: JSONSchema7 | Record<string, unknown>;
 	arguments: Record<string, unknown>;
 };
 
@@ -392,6 +393,8 @@ export type MethodMeta = {
 	) => McpParamHeaders | undefined | Promise<McpParamHeaders | undefined>;
 	/** Name of the plugin that registered the method; absent for core methods. */
 	plugin?: string;
+	/** Registered with `api.notification()`: messages with an `id` are rejected. */
+	notification?: boolean;
 };
 
 export type PluginRequest<TCustom extends Record<string, unknown> | undefined> =
@@ -617,7 +620,12 @@ export type Plugin<TCustom extends Record<string, unknown> | undefined = any> =
 		 * setting them throws, and a function's values for them are ignored.
 		 */
 		capabilities?:
-			| ServerCapabilities
+			| (ServerCapabilities & {
+					tools?: never;
+					prompts?: never;
+					resources?: never;
+					logging?: never;
+			  })
 			| ((ctx: Context<TCustom>) => ServerCapabilities);
 		setup(api: PluginApi<TCustom>): void;
 	};

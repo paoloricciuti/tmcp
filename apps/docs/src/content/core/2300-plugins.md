@@ -103,10 +103,12 @@ Plugins can't set the core `tools`, `prompts`, `resources`, and `logging` capabi
 ```ts
 definePlugin({
 	name: 'com.example/feature',
+	// advertise the newer version only to clients known to support it
 	capabilities: (ctx) => ({
 		extensions: {
 			'com.example/feature': {
-				version: ctx.protocolVersion ? 2 : 1,
+				version:
+					ctx.sessionInfo?.clientInfo?.name === 'my-client' ? 2 : 1,
 			},
 		},
 	}),
@@ -173,19 +175,31 @@ Only tmcp can return `resultType: 'input_required'`. A result with that value is
 Change the entries of `tools/list`, `prompts/list`, `resources/list`, and `resources/templates/list` (`'tool'`, `'prompt'`, `'resource'`, and `'template'`). Return `null` to hide an entry. Transforms run before pagination, so hidden entries don't leave gaps in pages.
 
 ```ts
+declare module 'tmcp' {
+	interface ToolExtensions {
+		ui?: { resourceUri: string; appOnly?: boolean };
+	}
+}
+
 api.list('tool', (entry, tool, ctx) => {
-	if (tool.appOnly && !api.clientSupports('io.modelcontextprotocol/ui')) {
+	if (!tool.ui) return entry;
+	if (tool.ui.appOnly && !api.clientSupports('io.modelcontextprotocol/ui')) {
 		return null;
 	}
-	return { ...entry, _meta: { ...entry._meta, ui: tool.ui } };
+	return {
+		...entry,
+		_meta: { ...entry._meta, ui: { resourceUri: tool.ui.resourceUri } },
+	};
 });
 ```
+
+See [Typing custom fields](#typing-custom-fields) for how plugins declare fields like `ui`.
 
 ### `input`
 
 Middleware around `elicitation()` and `message()`. It receives `{ method, params, key }`. Call `next()` to use the default behavior, or return the client's answer yourself; tmcp validates it like any other answer.
 
-The hook runs after tmcp checks the client capabilities, but before the check that limits per-request input to `tools/call`, `prompts/get`, and `resources/read`. This lets a plugin answer input requests in other places, such as a task running in the background.
+The hook runs after tmcp checks the client capabilities, but before the check that limits per-request input to the methods that support it: `tools/call`, `prompts/get`, `resources/read`, and plugin methods registered with `inputRequests: true`. This lets a plugin answer input requests in other places, such as a task running in the background.
 
 ```ts
 api.input((request, next) => {

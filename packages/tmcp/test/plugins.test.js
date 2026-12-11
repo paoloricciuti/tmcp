@@ -547,6 +547,24 @@ describe('plugin methods', () => {
 		);
 	});
 
+	it('rejects requests to notification handlers', async () => {
+		const handler = vi.fn();
+		const server = create_server([
+			{
+				name: 'p',
+				setup: (api) => api.notification('notifications/x', handler),
+			},
+		]);
+		const response = await server.receive({
+			jsonrpc: '2.0',
+			id: 1,
+			method: 'notifications/x',
+			params: {},
+		});
+		expect(response.error).toMatchObject({ code: -32601 });
+		expect(handler).not.toHaveBeenCalled();
+	});
+
 	it('exposes mcpNameHeader values for the HTTP transport', () => {
 		const server = create_server([
 			{
@@ -614,6 +632,15 @@ describe('plugin methods', () => {
 								: undefined,
 					});
 					api.method('x/none', () => ({}));
+					// type check: the JSON Schema returned by api.toJsonSchema()
+					api.method('x/adapter', () => ({}), {
+						mcpParamHeaders: async (params) => ({
+							inputSchema: await api.toJsonSchema(
+								/** @type {any} */ ({}),
+							),
+							arguments: params.arguments,
+						}),
+					});
 				},
 			},
 		]);
@@ -724,11 +751,35 @@ describe('plugin capabilities', () => {
 		expect(seen).toEqual(['client']);
 	});
 
+	it('does not emit initialize when capabilities fail', async () => {
+		const server = create_server([
+			{
+				name: 'p',
+				capabilities: () => {
+					throw new Error('capabilities failed');
+				},
+				setup() {},
+			},
+		]);
+		const on_initialize = vi.fn();
+		server.on('initialize', on_initialize);
+		const response = await server.receive(
+			session('initialize', {
+				protocolVersion: '2025-06-18',
+				capabilities: {},
+				clientInfo: { name: 'client', version: '1.0.0' },
+			}),
+		);
+		expect(response.error).toMatchObject({ code: -32603 });
+		expect(on_initialize).not.toHaveBeenCalled();
+	});
+
 	it('does not let plugins set core capabilities', async () => {
 		expect(() =>
 			create_server([
 				{
 					name: 'p',
+					// @ts-expect-error core capabilities are rejected by the type too
 					capabilities: { logging: {} },
 					setup() {},
 				},
@@ -1529,6 +1580,38 @@ describe('outgoing middleware', () => {
 		} finally {
 			process.off('unhandledRejection', unhandled);
 		}
+	});
+
+	it('does not let a throwing middleware break registration', async () => {
+		const server = create_server([
+			{
+				name: 'p',
+				setup(api) {
+					api.outgoing(() => {
+						throw new Error('boom');
+					});
+				},
+			},
+		]);
+		expect(() =>
+			server.tool({ name: 'a', description: 'a' }, () => ({
+				content: [],
+			})),
+		).not.toThrow();
+		expect(() =>
+			server.prompt({ name: 'b', description: 'b' }, () => ({
+				messages: [],
+			})),
+		).not.toThrow();
+		const tools = await server.receive({
+			jsonrpc: '2.0',
+			id: 1,
+			method: 'tools/list',
+			params: {},
+		});
+		expect(
+			tools.result.tools.map((/** @type {any} */ t) => t.name),
+		).toEqual(['a']);
 	});
 });
 

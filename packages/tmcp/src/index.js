@@ -450,11 +450,6 @@ export class McpServer {
 					validated_initialize.protocolVersion,
 				);
 
-				// Dispatch initialization event
-				this.#event_target.dispatchEvent(
-					event('initialize', validated_initialize),
-				);
-
 				// plugin capabilities can depend on the initializing client
 				const store = this.#ctx_storage.getStore();
 				const merged_capabilities = this.#ctx_storage.run(
@@ -468,6 +463,12 @@ export class McpServer {
 						},
 					},
 					() => this.#capabilities(),
+				);
+
+				// Dispatch the initialization event only once nothing else can
+				// fail: transports store the client info when they receive it
+				this.#event_target.dispatchEvent(
+					event('initialize', validated_initialize),
 				);
 				// Return server response with negotiated version and capabilities;
 				// the rest of the options (adapter, pagination, cache, plugins...)
@@ -849,6 +850,9 @@ export class McpServer {
 	/**
 	 * Run an outgoing notification through the `outgoing` middleware of every
 	 * plugin. A middleware that doesn't call `next()` drops the message.
+	 * Notifications are fire-and-forget: a middleware that throws or rejects
+	 * drops the message without failing the code that sent it (for example
+	 * `server.tool()`, which sends `notifications/tools/list_changed`).
 	 * @param {OutgoingMessage} message
 	 * @param {(message: OutgoingMessage) => void} send
 	 */
@@ -862,17 +866,20 @@ export class McpServer {
 				send(message);
 				return;
 			}
-			const result = /** @type {unknown} */ (
-				middlewares[index](message, () => run(index + 1))
-			);
+			/** @type {unknown} */
+			let result;
+			try {
+				result = middlewares[index](message, () => run(index + 1));
+			} catch {
+				return;
+			}
 			if (
 				typeof (
 					/** @type {PromiseLike<unknown> | undefined} */ (result)
 						?.then
 				) === 'function'
 			) {
-				// notifications are fire-and-forget: a failing async middleware
-				// must not cause an unhandled rejection
+				// a failing async middleware must not cause an unhandled rejection
 				Promise.resolve(result).catch(() => {});
 			}
 		};
@@ -1221,6 +1228,7 @@ export class McpServer {
 			mcp_name_header: options.mcpNameHeader,
 			mcp_param_headers: options.mcpParamHeaders,
 			plugin: plugin.name,
+			notification,
 		};
 		this.#add_method(
 			name,
@@ -2572,6 +2580,15 @@ export class McpServer {
 				);
 			}
 			const method_meta = this.#method_meta.get(request_message.method);
+			if (method_meta?.notification === true && id !== undefined) {
+				return this.#error_response(
+					id,
+					new McpError(
+						-32601,
+						`Method ${request_message.method} not found: it is a notification and can't be called as a request`,
+					),
+				);
+			}
 			const required_extension = method_meta?.requires;
 			if (
 				required_extension !== undefined &&
