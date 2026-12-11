@@ -1,5 +1,6 @@
 import { StandardSchemaV1 } from '@standard-schema/spec';
 import { JSONRPCRequest } from 'json-rpc-2.0';
+import type { JSONSchema7 } from 'json-schema';
 import { JsonSchemaAdapter } from '../adapter.js';
 import {
 	GetPromptResult,
@@ -359,6 +360,23 @@ export type MethodOptions<TParams = any> = {
 	inputRequests?: boolean;
 	/** Value the `Mcp-Name` HTTP header must match. */
 	mcpNameHeader?: (params: TParams) => string | undefined;
+	/**
+	 * The JSON Schema whose `x-mcp-header` annotations declare the
+	 * `Mcp-Param-*` HTTP headers of the request, and the arguments those
+	 * headers must match. Return `undefined` when the request has none.
+	 */
+	mcpParamHeaders?: (
+		params: TParams,
+	) => McpParamHeaders | undefined | Promise<McpParamHeaders | undefined>;
+};
+
+/**
+ * A JSON Schema with `x-mcp-header` annotations and the arguments the
+ * `Mcp-Param-*` HTTP headers must match.
+ */
+export type McpParamHeaders = {
+	inputSchema: Record<string, unknown>;
+	arguments: Record<string, unknown>;
 };
 
 /** @internal How the server treats a registered method. */
@@ -369,6 +387,9 @@ export type MethodMeta = {
 	input_requests: boolean;
 	requires?: string;
 	mcp_name_header?: (params: any) => string | undefined;
+	mcp_param_headers?: (
+		params: any,
+	) => McpParamHeaders | undefined | Promise<McpParamHeaders | undefined>;
 	/** Name of the plugin that registered the method; absent for core methods. */
 	plugin?: string;
 };
@@ -567,6 +588,12 @@ export interface PluginApi<
 	 * the client of the current request declared this extension.
 	 */
 	requireExtension(extension_id: string): void;
+	/**
+	 * Convert a schema to JSON Schema with the server `adapter`, the same way
+	 * tool and prompt schemas are converted. Rejects when the server has no
+	 * adapter.
+	 */
+	toJsonSchema(schema: StandardSchemaV1): Promise<JSONSchema7>;
 	/** A value bound to the current async context (`AsyncLocalStorage`). */
 	local<T>(): PluginLocal<T>;
 }

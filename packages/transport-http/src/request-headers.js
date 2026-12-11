@@ -216,13 +216,14 @@ function value_at_path(args, path) {
 }
 
 /**
- * Validate recognized `Mcp-Param-*` headers against annotated tool
- * parameters.
+ * Validate recognized `Mcp-Param-*` headers against the annotated
+ * properties of a JSON Schema (a tool `inputSchema`, or one returned by a
+ * plugin method's `mcpParamHeaders`).
  * @param {Headers} headers
  * @param {Record<string, unknown>} input_schema
  * @param {Record<string, unknown>} args
  */
-export function validate_tool_parameter_headers(headers, input_schema, args) {
+export function validate_parameter_headers(headers, input_schema, args) {
 	for (const annotation of parameter_headers(input_schema)) {
 		const header_name = `Mcp-Param-${annotation.name}`;
 		const header = headers.get(header_name);
@@ -254,7 +255,9 @@ export function validate_tool_parameter_headers(headers, input_schema, args) {
 			matches = Number.isSafeInteger(number) && number === body.value;
 		}
 		if (!matches) {
-			header_mismatch(`${header_name} does not match the tool arguments`);
+			header_mismatch(
+				`${header_name} does not match the request arguments`,
+			);
 		}
 	}
 }

@@ -103,6 +103,14 @@ export class McpServer<StandardSchema extends StandardSchemaV1 | undefined = und
      */
     mcpNameHeader(method: string, params: unknown): string | undefined;
     /**
+     * The JSON Schema whose `x-mcp-header` annotations declare the
+     * `Mcp-Param-*` HTTP headers of a request to a method added by a plugin,
+     * and the arguments those headers must match. `undefined` when the method
+     * doesn't use them. `tools/call` is handled by the transports directly
+     * through `validateToolCall()`.
+     */
+    mcpParamHeaders(method: string, params: unknown): Promise<McpParamHeaders | undefined>;
+    /**
      * Use the `defineTool` utility to create a reusable tool and pass it to this method to add it to the server.
      */
     tools<T extends Array<CreatedTool<any, any>>, U extends T extends Array<CreatedTool<infer TSchema, infer TOutputSchema>> ? AllSame<TSchema, StandardSchema | undefined> extends true ? AllSame<TOutputSchema, StandardSchema | undefined> extends true ? T : never : never : never>(tools: T & NoInfer<U>): void;
@@ -379,6 +387,7 @@ export type Plugin<TCustom extends Record<string, unknown> | undefined = any> = 
 export type PluginApi<TCustom extends Record<string, unknown> | undefined = any> = PluginApiType<TCustom>;
 export type MethodOptions<TParams = any> = MethodOptionsType<TParams>;
 import type { StandardSchemaV1 } from "@standard-schema/spec";
+import type { McpParamHeaders } from "./internal/internal.js";
 import type { CreatedTool } from "./tool.js";
 import type { AllSame } from "./internal/internal.js";
 import type { CreatedPrompt } from "./prompt.js";

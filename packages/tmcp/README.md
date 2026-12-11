@@ -927,14 +927,15 @@ definePlugin({
 });
 ```
 
-| Option          | Default | Description                                                                                                                      |
-| --------------- | ------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| `session`       | `true`  | Allow the method on session-negotiated requests.                                                                                 |
-| `stateless`     | `true`  | Allow the method on per-request (stateless) requests.                                                                            |
-| `requires`      |         | Extension id the client must declare. Otherwise tmcp answers with `-32021`.                                                      |
-| `cache`         | `false` | Add `ttlMs` and `cacheScope` to per-request results, using the server `cache` option.                                            |
-| `inputRequests` | `false` | Let `elicitation()` and `message()` end a per-request call with an `InputRequiredResult`. The handler runs again on every retry. |
-| `mcpNameHeader` |         | Returns the value the `Mcp-Name` HTTP header must match.                                                                         |
+| Option            | Default | Description                                                                                                                                          |
+| ----------------- | ------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `session`         | `true`  | Allow the method on session-negotiated requests.                                                                                                     |
+| `stateless`       | `true`  | Allow the method on per-request (stateless) requests.                                                                                                |
+| `requires`        |         | Extension id the client must declare. Otherwise tmcp answers with `-32021`.                                                                          |
+| `cache`           | `false` | Add `ttlMs` and `cacheScope` to per-request results, using the server `cache` option.                                                                |
+| `inputRequests`   | `false` | Let `elicitation()` and `message()` end a per-request call with an `InputRequiredResult`. The handler runs again on every retry.                     |
+| `mcpNameHeader`   |         | Returns the value the `Mcp-Name` HTTP header must match.                                                                                             |
+| `mcpParamHeaders` |         | Returns `{ inputSchema, arguments }`: the `Mcp-Param-*` HTTP headers declared by `x-mcp-header` annotations in `inputSchema` must match `arguments`. |
 
 ### Hooks
 
@@ -954,6 +955,7 @@ definePlugin({
 - `api.notify(method, params)`: send a notification to the client of the current request.
 - `api.broadcast(method, params, { subscriptionOnly })`: send a notification to every client and subscription stream.
 - `api.clientSupports(id)` / `api.requireExtension(id)`: check, or require, that the client declared an extension.
+- `api.toJsonSchema(schema)`: convert a schema to JSON Schema with the server `adapter`.
 - `api.local()`: a value bound to the current async context, with `get()` and `run(value, fn)`.
 
 ### Typing custom fields

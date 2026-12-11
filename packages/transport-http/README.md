@@ -285,8 +285,8 @@ Each request or notification uses its own POST. A conforming request includes:
 
 - `MCP-Protocol-Version`, matching `params._meta.io.modelcontextprotocol/protocolVersion`.
 - `Mcp-Method`, matching the JSON-RPC method.
-- `Mcp-Name` for `tools/call`, `prompts/get`, and `resources/read`, matching `params.name` or `params.uri`.
-- Any recognized `Mcp-Param-*` values declared by `x-mcp-header` annotations in a tool's input JSON Schema.
+- `Mcp-Name` for `tools/call`, `prompts/get`, and `resources/read`, matching `params.name` or `params.uri`, and for plugin methods that set `mcpNameHeader`.
+- Any recognized `Mcp-Param-*` values declared by `x-mcp-header` annotations in a tool's input JSON Schema, or in the schema returned by a plugin method's `mcpParamHeaders`.
 
 `Mcp-Name` and parameter headers use the specification's `=?base64?...?=` sentinel when a value cannot be represented safely as plain ASCII. Header names are compared case-insensitively; values remain case-sensitive.
 

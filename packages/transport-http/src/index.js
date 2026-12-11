@@ -49,7 +49,7 @@ import {
 import { isPerRequestMethodAllowed } from 'tmcp/method-policy';
 import {
 	validate_request_headers,
-	validate_tool_parameter_headers,
+	validate_parameter_headers,
 } from './request-headers.js';
 
 const PER_REQUEST_METADATA_KEYS = [
@@ -680,12 +680,24 @@ export class HttpTransport {
 					body.params.name,
 					args,
 					(input_schema, tool_args) =>
-						validate_tool_parameter_headers(
+						validate_parameter_headers(
 							request.headers,
 							input_schema,
 							tool_args,
 						),
 				);
+			} else if (typeof this.#server.mcpParamHeaders === 'function') {
+				const param_headers = await this.#server.mcpParamHeaders(
+					body.method,
+					body.params,
+				);
+				if (param_headers !== undefined) {
+					validate_parameter_headers(
+						request.headers,
+						param_headers.inputSchema,
+						param_headers.arguments,
+					);
+				}
 			}
 			return null;
 		} catch (error) {

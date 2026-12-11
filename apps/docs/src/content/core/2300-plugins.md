@@ -65,14 +65,32 @@ api.method('tasks/get', ({ taskId }) => store.get(taskId), {
 
 Plugins can't replace core methods such as `tools/call`. Use the hooks below to change how they behave.
 
-| Option          | Default | Description                                                                                                                                                                                                                               |
-| --------------- | ------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `session`       | `true`  | Allow the method on session-negotiated requests.                                                                                                                                                                                          |
-| `stateless`     | `true`  | Allow the method on per-request (stateless) requests.                                                                                                                                                                                     |
-| `requires`      |         | Extension id the client must declare. Otherwise tmcp answers with `-32021` before running any middleware.                                                                                                                                 |
-| `cache`         | `false` | Add `ttlMs` and `cacheScope` to per-request results. The values come from the server `cache` option.                                                                                                                                      |
-| `inputRequests` | `false` | Let `elicitation()` and `message()` end a per-request call with an `InputRequiredResult`. The handler runs again from the top on every retry. Without it, `inputResponses` and `requestState` are passed to the handler as normal params. |
-| `mcpNameHeader` |         | Returns the value the `Mcp-Name` HTTP header must match.                                                                                                                                                                                  |
+| Option            | Default | Description                                                                                                                                                                                                                               |
+| ----------------- | ------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `session`         | `true`  | Allow the method on session-negotiated requests.                                                                                                                                                                                          |
+| `stateless`       | `true`  | Allow the method on per-request (stateless) requests.                                                                                                                                                                                     |
+| `requires`        |         | Extension id the client must declare. Otherwise tmcp answers with `-32021` before running any middleware.                                                                                                                                 |
+| `cache`           | `false` | Add `ttlMs` and `cacheScope` to per-request results. The values come from the server `cache` option.                                                                                                                                      |
+| `inputRequests`   | `false` | Let `elicitation()` and `message()` end a per-request call with an `InputRequiredResult`. The handler runs again from the top on every retry. Without it, `inputResponses` and `requestState` are passed to the handler as normal params. |
+| `mcpNameHeader`   |         | Returns the value the `Mcp-Name` HTTP header must match.                                                                                                                                                                                  |
+| `mcpParamHeaders` |         | Returns `{ inputSchema, arguments }` (or a promise of it). The `x-mcp-header` annotations in `inputSchema` declare the `Mcp-Param-*` HTTP headers, and their values must match `arguments`. Return `undefined` when the request has none. |
+
+The HTTP transport checks `mcpNameHeader` and `mcpParamHeaders` on per-request calls before running the method, and rejects a mismatch with HTTP 400 and `-32020`. For example, a method whose arguments follow a schema with `x-mcp-header` annotations, like the events extension's `events/poll`. `api.toJsonSchema()` converts the schema with the server `adapter`:
+
+```ts
+api.method('events/poll', poll, {
+	mcpNameHeader: (params) => params.name,
+	mcpParamHeaders: async (params) => {
+		const event = await registry.get(params.name);
+		return event
+			? {
+					inputSchema: await api.toJsonSchema(event.schema),
+					arguments: params.arguments ?? {},
+				}
+			: undefined;
+	},
+});
+```
 
 ## Capabilities
 
@@ -215,6 +233,7 @@ Subscription managers use the `matches` callback that tmcp passes to `create()`.
 - `api.broadcast(method, params, { subscriptionOnly })`: send a notification to every client and subscription stream.
 - `api.clientSupports(id)`: whether the client of the current request declared the extension.
 - `api.requireExtension(id)`: throw `-32021` unless the client declared the extension.
+- `api.toJsonSchema(schema)`: convert a schema to JSON Schema with the server `adapter`, for example to list the input schema of a new primitive. Rejects when the server has no adapter.
 - `api.local()`: a value bound to the current async context, with `get()` and `run(value, fn)`.
 
 ## Typing custom fields

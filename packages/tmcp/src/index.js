@@ -10,7 +10,7 @@
  * @import { CreatedPrompt } from "./prompt.js";
  * @import { CreatedResource } from "./resource.js";
  * @import { CreatedTemplate } from "./template.js";
- * @import { Plugin as PluginType, PluginApi as PluginApiType, MethodOptions as MethodOptionsType, MethodMeta, HandleMiddleware, WrapKind, WrapMiddleware, WrapRegistrations, WrapInputs, ListKind, ListTransform, ListEntries, ListRegistrations, InputMiddleware, InputRequest, OutgoingMiddleware, OutgoingMessage, PluginSubscriptionFilter, PluginLocal } from "./internal/internal.js";
+ * @import { Plugin as PluginType, PluginApi as PluginApiType, MethodOptions as MethodOptionsType, MethodMeta, McpParamHeaders, HandleMiddleware, WrapKind, WrapMiddleware, WrapRegistrations, WrapInputs, ListKind, ListTransform, ListEntries, ListRegistrations, InputMiddleware, InputRequest, OutgoingMiddleware, OutgoingMessage, PluginSubscriptionFilter, PluginLocal } from "./internal/internal.js";
  * @import { ServerCapabilities as ServerCapabilitiesType } from "./validation/index.js";
  */
 import {
@@ -950,6 +950,23 @@ export class McpServer {
 	}
 
 	/**
+	 * The JSON Schema whose `x-mcp-header` annotations declare the
+	 * `Mcp-Param-*` HTTP headers of a request to a method added by a plugin,
+	 * and the arguments those headers must match. `undefined` when the method
+	 * doesn't use them. `tools/call` is handled by the transports directly
+	 * through `validateToolCall()`.
+	 * @param {string} method
+	 * @param {unknown} params
+	 * @returns {Promise<McpParamHeaders | undefined>}
+	 */
+	async mcpParamHeaders(method, params) {
+		const mcp_param_headers =
+			this.#method_meta.get(method)?.mcp_param_headers;
+		if (mcp_param_headers === undefined) return undefined;
+		return mcp_param_headers(params ?? {});
+	}
+
+	/**
 	 * Sort plugins by `enforce`, check them, and run their `setup`.
 	 * @param {Array<Plugin<any>>} plugins
 	 */
@@ -1140,6 +1157,19 @@ export class McpServer {
 					throw extension_required_error(extension_id);
 				}
 			},
+			toJsonSchema: async (schema) => {
+				const adapter = this.#options.adapter;
+				if (adapter === undefined) {
+					throw new Error(
+						`${label} called toJsonSchema() but the server has no "adapter": pass one to the McpServer options`,
+					);
+				}
+				// plugins don't know the schema library of the server: the
+				// adapter rejects schemas it can't convert
+				return adapter.toJsonSchema(
+					/** @type {NonNullable<StandardSchema>} */ (schema),
+				);
+			},
 			local: () => {
 				const storage = new AsyncLocalStorage();
 				return /** @type {PluginLocal<any>} */ ({
@@ -1189,6 +1219,7 @@ export class McpServer {
 			input_requests: !notification && options.inputRequests === true,
 			requires: options.requires,
 			mcp_name_header: options.mcpNameHeader,
+			mcp_param_headers: options.mcpParamHeaders,
 			plugin: plugin.name,
 		};
 		this.#add_method(

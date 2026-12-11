@@ -563,6 +563,77 @@ describe('plugin methods', () => {
 			server.mcpNameHeader('tools/call', { name: 'x' }),
 		).toBeUndefined();
 	});
+
+	it('converts schemas with the server adapter', async () => {
+		/** @type {PluginApi<any> | undefined} */
+		let plugin_api;
+		const plugin = {
+			name: 'p',
+			/** @param {PluginApi<any>} api */
+			setup(api) {
+				plugin_api = api;
+			},
+		};
+		const schema = /** @type {any} */ ({});
+		create_server([plugin]);
+		await expect(plugin_api?.toJsonSchema(schema)).resolves.toEqual({
+			type: 'object',
+			properties: { answer: { type: 'string' } },
+		});
+
+		create_server([plugin], { adapter: undefined });
+		await expect(plugin_api?.toJsonSchema(schema)).rejects.toThrow(
+			'Plugin "p" called toJsonSchema() but the server has no "adapter"',
+		);
+	});
+
+	it('exposes mcpParamHeaders values for the HTTP transport', async () => {
+		const input_schema = {
+			type: 'object',
+			properties: {
+				region: { type: 'string', 'x-mcp-header': 'Region' },
+			},
+		};
+		const server = create_server([
+			{
+				name: 'p',
+				setup(api) {
+					api.method('x/sync', () => ({}), {
+						mcpParamHeaders: (params) => ({
+							inputSchema: input_schema,
+							arguments: params.arguments,
+						}),
+					});
+					api.method('x/async', () => ({}), {
+						mcpParamHeaders: async (params) =>
+							params.arguments
+								? {
+										inputSchema: input_schema,
+										arguments: params.arguments,
+									}
+								: undefined,
+					});
+					api.method('x/none', () => ({}));
+				},
+			},
+		]);
+		const args = { region: 'eu' };
+		await expect(
+			server.mcpParamHeaders('x/sync', { arguments: args }),
+		).resolves.toEqual({ inputSchema: input_schema, arguments: args });
+		await expect(
+			server.mcpParamHeaders('x/async', { arguments: args }),
+		).resolves.toEqual({ inputSchema: input_schema, arguments: args });
+		await expect(
+			server.mcpParamHeaders('x/async', undefined),
+		).resolves.toBeUndefined();
+		await expect(
+			server.mcpParamHeaders('x/none', { arguments: args }),
+		).resolves.toBeUndefined();
+		await expect(
+			server.mcpParamHeaders('tools/call', { name: 'x' }),
+		).resolves.toBeUndefined();
+	});
 });
 
 describe('plugin capabilities', () => {

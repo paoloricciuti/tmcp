@@ -2,7 +2,7 @@ import { HEADER_MISMATCH, McpError } from 'tmcp';
 import { describe, expect, it } from 'vitest';
 import {
 	validate_request_headers,
-	validate_tool_parameter_headers,
+	validate_parameter_headers,
 } from '../src/request-headers.js';
 
 const VERSION = 'io.modelcontextprotocol/protocolVersion';
@@ -162,7 +162,7 @@ describe('tool parameter headers', () => {
 
 	it('validates strings, booleans, numeric integers, and nested values', () => {
 		expect(() =>
-			validate_tool_parameter_headers(
+			validate_parameter_headers(
 				new Headers({
 					'Mcp-Param-Region': 'west',
 					'Mcp-Param-Enabled': 'false',
@@ -186,7 +186,7 @@ describe('tool parameter headers', () => {
 		['minimum safe integer', Number.MIN_SAFE_INTEGER],
 	])('accepts a %s parameter header', (_name, count) => {
 		expect(() =>
-			validate_tool_parameter_headers(
+			validate_parameter_headers(
 				new Headers({ 'Mcp-Param-Count': String(count) }),
 				schema,
 				{ count },
@@ -222,14 +222,14 @@ describe('tool parameter headers', () => {
 			{ region: null },
 		],
 	])('rejects a %s parameter header', (_name, headers, args) => {
-		expect(() =>
-			validate_tool_parameter_headers(headers, schema, args),
-		).toThrow(expect.objectContaining({ code: HEADER_MISMATCH }));
+		expect(() => validate_parameter_headers(headers, schema, args)).toThrow(
+			expect.objectContaining({ code: HEADER_MISMATCH }),
+		);
 	});
 
 	it('allows omitted headers for missing and null values and ignores unknown headers', () => {
 		expect(() =>
-			validate_tool_parameter_headers(
+			validate_parameter_headers(
 				new Headers({ 'Mcp-Param-Unknown': 'anything' }),
 				schema,
 				{ region: null },
@@ -263,7 +263,7 @@ describe('tool parameter headers', () => {
 		],
 	])('rejects an annotation with an invalid %s', (_name, property) => {
 		expect(() =>
-			validate_tool_parameter_headers(
+			validate_parameter_headers(
 				new Headers(),
 				{ type: 'object', properties: { value: property } },
 				{},
@@ -275,7 +275,7 @@ describe('tool parameter headers', () => {
 		'rejects an annotation behind the %s conditional keyword',
 		(keyword) => {
 			expect(() =>
-				validate_tool_parameter_headers(
+				validate_parameter_headers(
 					new Headers(),
 					{
 						type: 'object',
@@ -307,7 +307,7 @@ describe('tool parameter headers', () => {
 				})
 			);
 			expect(() =>
-				validate_tool_parameter_headers(headers, schema, {
+				validate_parameter_headers(headers, schema, {
 					region: value,
 				}),
 			).toThrow(expect.objectContaining({ code: HEADER_MISMATCH }));
@@ -316,7 +316,7 @@ describe('tool parameter headers', () => {
 
 	it('rejects case-insensitively duplicated names', () => {
 		expect(() =>
-			validate_tool_parameter_headers(
+			validate_parameter_headers(
 				new Headers(),
 				{
 					type: 'object',
