@@ -1,5 +1,6 @@
 import { StandardSchemaV1 } from '@standard-schema/spec';
 import { JSONRPCRequest } from 'json-rpc-2.0';
+import type { JSONSchema7 } from 'json-schema';
 import { JsonSchemaAdapter } from '../adapter.js';
 import {
 	GetPromptResult,
@@ -16,9 +17,19 @@ import {
 	SubscriptionFilter,
 	RequestId,
 	DiscoverRequestParams,
+	CreateMessageRequestParams,
+	ListToolsResult,
+	ListPromptsResult,
+	ListResourceTemplatesResult,
 } from '../validation/index.js';
 import { ExtractURITemplateVariables } from './uri-template.js';
-import type { ChangedArgs } from '../index.js';
+import {
+	ToolExtensions,
+	PromptExtensions,
+	ResourceExtensions,
+	TemplateExtensions,
+} from './extensions.js';
+import type { ChangedArgs, McpServer, Context } from '../index.js';
 
 // Global, as they were with the previous bundled declarations: the
 // declarations of already published libraries reference them by name.
@@ -49,6 +60,8 @@ export type MrtrState = {
 	input_error: McpError | undefined;
 	signal: Error;
 	signal_at_boundary: boolean;
+	/** Name of the plugin whose middleware swallowed the input-required signal. */
+	swallowed_by: string | undefined;
 };
 
 export type SubscriptionOrigin = string;
@@ -63,6 +76,12 @@ export type SubscriptionCallbacks = {
 	acknowledge: () => void | Promise<void>;
 	send: (notification: JSONRPCRequest) => void | Promise<void>;
 	close: (reason: 'closed' | 'cancelled') => void | Promise<void>;
+	/**
+	 * Whether a notification belongs on this subscription stream. It combines
+	 * the core filters with filters registered by plugins. Managers should use
+	 * it when present instead of matching the filters themselves.
+	 */
+	matches?: (notification: JSONRPCRequest) => boolean;
 };
 
 export type SubscriptionManager = {
@@ -125,7 +144,8 @@ export type PromptOptions<
 					>
 				>
 	>;
-} & Icons &
+} & PromptExtensions &
+	Icons &
 	Replayable;
 
 export type ToolOptions<
@@ -148,7 +168,8 @@ export type ToolOptions<
 		? TOutputSchema
 		: never;
 	annotations?: ToolAnnotations;
-} & Icons &
+} & ToolExtensions &
+	Icons &
 	Replayable;
 
 export type ResourceOptions = {
@@ -158,7 +179,8 @@ export type ResourceOptions = {
 	uri: string;
 	mimeType?: string;
 	enabled?: () => boolean | Promise<boolean>;
-} & Icons &
+} & ResourceExtensions &
+	Icons &
 	Replayable;
 
 export type TemplateOptions<
@@ -177,7 +199,8 @@ export type TemplateOptions<
 			: Partial<Record<TVariables, Completion>>
 	>;
 	list?: () => Promise<Array<Resource>> | Array<Resource>;
-} & Icons &
+} & TemplateExtensions &
+	Icons &
 	Replayable;
 
 export type Tool<
@@ -273,6 +296,13 @@ export type ServerOptions<TSchema extends StandardSchemaV1 | undefined> = {
 		encode: (state: unknown) => string | Promise<string>;
 		decode: (encoded: string) => unknown | Promise<unknown>;
 	};
+	/**
+	 * Plugins that extend the server with new methods, capabilities, and
+	 * hooks. Their `setup` functions run once, at construction, in array
+	 * order (`enforce: 'pre'` plugins first and `enforce: 'post'` plugins
+	 * last). The middleware of the first plugin is the outermost.
+	 */
+	plugins?: Array<Plugin<any>>;
 };
 
 
@@ -302,3 +332,300 @@ export type McpEvents = {
 	}) => void;
 	loglevelchange: (change: { level: LoggingLevel }) => void;
 };
+
+/**
+ * Options for a method or notification registered by a plugin.
+ */
+export type MethodOptions<TParams = any> = {
+	/** Allowed on session-negotiated requests. Defaults to `true`. */
+	session?: boolean;
+	/** Allowed on per-request (stateless) requests. Defaults to `true`. */
+	stateless?: boolean;
+	/**
+	 * Extension id the client must declare in its capabilities. When it does
+	 * not, core answers with `-32021` before running any middleware.
+	 */
+	requires?: string;
+	/**
+	 * Mark per-request results as cacheable. The `ttlMs` and `cacheScope`
+	 * values still come from the server `cache` option.
+	 */
+	cache?: boolean;
+	/**
+	 * Allow `elicitation()`/`message()` to end a per-request call with an
+	 * `InputRequiredResult` and accept `inputResponses`/`requestState`. The
+	 * handler runs again from the top on every retry. Without it, core leaves
+	 * `inputResponses` and `requestState` in the params for the handler.
+	 */
+	inputRequests?: boolean;
+	/** Value the `Mcp-Name` HTTP header must match. */
+	mcpNameHeader?: (params: TParams) => string | undefined;
+	/**
+	 * The JSON Schema whose `x-mcp-header` annotations declare the
+	 * `Mcp-Param-*` HTTP headers of the request, and the arguments those
+	 * headers must match. Return `undefined` when the request has none.
+	 */
+	mcpParamHeaders?: (
+		params: TParams,
+	) => McpParamHeaders | undefined | Promise<McpParamHeaders | undefined>;
+};
+
+/**
+ * A JSON Schema with `x-mcp-header` annotations and the arguments the
+ * `Mcp-Param-*` HTTP headers must match.
+ */
+export type McpParamHeaders = {
+	/** For example the result of `api.toJsonSchema()`. */
+	inputSchema: JSONSchema7 | Record<string, unknown>;
+	arguments: Record<string, unknown>;
+};
+
+/** @internal How the server treats a registered method. */
+export type MethodMeta = {
+	session: boolean;
+	stateless: boolean;
+	cache: boolean;
+	input_requests: boolean;
+	requires?: string;
+	mcp_name_header?: (params: any) => string | undefined;
+	mcp_param_headers?: (
+		params: any,
+	) => McpParamHeaders | undefined | Promise<McpParamHeaders | undefined>;
+	/** Name of the plugin that registered the method; absent for core methods. */
+	plugin?: string;
+	/** Registered with `api.notification()`: messages with an `id` are rejected. */
+	notification?: boolean;
+};
+
+export type PluginRequest<TCustom extends Record<string, unknown> | undefined> =
+	{
+		id: RequestId | undefined;
+		method: string;
+		ctx: Context<TCustom>;
+	};
+
+export type MethodHandler<
+	TCustom extends Record<string, unknown> | undefined,
+	TParams = any,
+> = (params: TParams, request: PluginRequest<TCustom>) => unknown;
+
+export type HandleMiddleware<
+	TCustom extends Record<string, unknown> | undefined,
+> = (
+	request: PluginRequest<TCustom> & { params: any },
+	next: (params?: any) => Promise<unknown>,
+) => unknown;
+
+export type WrapKind = 'tool' | 'prompt' | 'resource';
+
+export type WrapRegistrations = {
+	tool: Tool<any, any>;
+	prompt: Prompt<any>;
+	resource: StoredResource & { uri: string };
+};
+
+export type WrapInputs = {
+	tool: any;
+	prompt: any;
+	resource: {
+		uri: string;
+		params: Record<string, string | string[]> | undefined;
+	};
+};
+
+export type WrapMiddleware<
+	TKind extends WrapKind,
+	TCustom extends Record<string, unknown> | undefined,
+> = (
+	call: {
+		registration: WrapRegistrations[TKind];
+		input: WrapInputs[TKind];
+		ctx: Context<TCustom>;
+	},
+	next: (overrides?: {
+		/** Replace the input passed to the handler. */
+		input?: WrapInputs[TKind];
+		/**
+		 * Run the handler with this signal as `server.ctx.signal`. Use it when
+		 * the handler keeps running after the response has been sent.
+		 */
+		signal?: AbortSignal;
+	}) => Promise<unknown>,
+) => unknown;
+
+export type ListKind = 'tool' | 'prompt' | 'resource' | 'template';
+
+export type ListEntries = {
+	tool: ListToolsResult['tools'][number];
+	prompt: ListPromptsResult['prompts'][number];
+	resource: Resource;
+	template: ListResourceTemplatesResult['resourceTemplates'][number];
+};
+
+export type ListRegistrations = {
+	tool: Tool<any, any>;
+	prompt: Prompt<any>;
+	resource: StoredResource & { uri: string };
+	template: Extract<StoredResource, { template: true }> & { uri: string };
+};
+
+export type ListTransform<
+	TKind extends ListKind,
+	TCustom extends Record<string, unknown> | undefined,
+> = (
+	entry: ListEntries[TKind],
+	registration: ListRegistrations[TKind],
+	ctx: Context<TCustom>,
+) => ListEntries[TKind] | null | Promise<ListEntries[TKind] | null>;
+
+export type InputRequest =
+	| {
+			method: 'elicitation/create';
+			params: Record<string, unknown>;
+			key: string | undefined;
+	  }
+	| {
+			method: 'sampling/createMessage';
+			params: CreateMessageRequestParams;
+			key: string | undefined;
+	  };
+
+export type InputMiddleware = (
+	request: InputRequest,
+	next: () => Promise<unknown>,
+) => unknown;
+
+export type OutgoingMessage = {
+	method: string;
+	params: Record<string, unknown> | undefined;
+	/** `true` for notifications sent to every client, such as list changes. */
+	broadcast: boolean;
+};
+
+export type OutgoingMiddleware = (
+	message: OutgoingMessage,
+	next: () => void,
+) => void;
+
+export type PluginSubscriptionFilter<
+	TCustom extends Record<string, unknown> | undefined,
+> = {
+	/** Key inside the `subscriptions/listen` `notifications` params, e.g. `taskIds`. */
+	key: string;
+	/**
+	 * Validate and reduce the requested value. The returned value is stored on
+	 * the subscription and sent back in the acknowledgement; return
+	 * `undefined` to ignore the key.
+	 */
+	accept(requested: unknown, ctx: Context<TCustom>): unknown;
+	/**
+	 * Whether a notification belongs on a stream that accepted `accepted`.
+	 * Also called for core notifications that the core filters didn't select.
+	 */
+	matches(accepted: any, notification: JSONRPCRequest): boolean;
+};
+
+export type PluginLocal<T> = {
+	get(): T | undefined;
+	run<R>(value: T, fn: () => R): R;
+};
+
+export interface PluginApi<
+	TCustom extends Record<string, unknown> | undefined = any,
+> {
+	server: McpServer<any, TCustom>;
+
+	/** Add a new JSON-RPC method. Core methods cannot be replaced. */
+	method<TParams = any>(
+		name: string,
+		handler: MethodHandler<TCustom, TParams>,
+		options?: MethodOptions<TParams>,
+	): void;
+	/** Add a new JSON-RPC notification handler. */
+	notification<TParams = any>(
+		name: string,
+		handler: (
+			params: TParams,
+			request: PluginRequest<TCustom>,
+		) => void | Promise<void>,
+		options?: Omit<MethodOptions<TParams>, 'cache' | 'inputRequests'>,
+	): void;
+	/** Add a filter key to `subscriptions/listen`. */
+	subscriptions(filter: PluginSubscriptionFilter<TCustom>): void;
+
+	/** Middleware around every method handler, or only the listed `methods`. */
+	handle(
+		middleware: HandleMiddleware<TCustom>,
+		options?: { methods?: string[] },
+	): void;
+	/** Middleware around the execution of tools, prompts, or resources. */
+	wrap<TKind extends WrapKind>(
+		kind: TKind,
+		middleware: WrapMiddleware<TKind, TCustom>,
+	): void;
+	/** Change list entries before pagination. Return `null` to hide an entry. */
+	list<TKind extends ListKind>(
+		kind: TKind,
+		transform: ListTransform<TKind, TCustom>,
+	): void;
+	/**
+	 * Middleware around `elicitation()` and `message()`. Return a value without
+	 * calling `next()` to answer the request yourself; core validates it.
+	 */
+	input(middleware: InputMiddleware): void;
+	/** Middleware around outgoing notifications. Skip `next()` to drop one. */
+	outgoing(middleware: OutgoingMiddleware): void;
+
+	/** Send a notification to the client of the current request. */
+	notify(method: string, params?: Record<string, unknown>): void;
+	/** Send a notification to every client and subscription stream. */
+	broadcast(
+		method: string,
+		params?: Record<string, unknown>,
+		options?: { subscriptionOnly?: boolean },
+	): void;
+	/** Whether the client of the current request declared this extension. */
+	clientSupports(extension_id: string): boolean;
+	/**
+	 * Throw `-32021` with `data.requiredCapabilities.extensions[id]` unless
+	 * the client of the current request declared this extension.
+	 */
+	requireExtension(extension_id: string): void;
+	/**
+	 * Convert a schema to JSON Schema with the server `adapter`, the same way
+	 * tool and prompt schemas are converted. Rejects when the server has no
+	 * adapter.
+	 */
+	toJsonSchema(schema: StandardSchemaV1): Promise<JSONSchema7>;
+	/** A value bound to the current async context (`AsyncLocalStorage`). */
+	local<T>(): PluginLocal<T>;
+}
+
+export type Plugin<TCustom extends Record<string, unknown> | undefined = any> =
+	{
+		/** Unique name; a reverse-DNS name is recommended. */
+		name: string;
+		/**
+		 * Move the plugin before (`'pre'`) or after (`'post'`) the other
+		 * plugins. Plugins keep their array order within each group.
+		 */
+		enforce?: 'pre' | 'post';
+		/**
+		 * Merged into both the `initialize` result and `server/discover`. Add
+		 * MCP extensions under `extensions`, keyed by an id in the
+		 * `{vendor-prefix}/{name}` format. A function receives the `ctx` of the
+		 * request: during `initialize`, `ctx.sessionInfo` describes the
+		 * initializing client. The core `tools`, `prompts`, `resources`, and
+		 * `logging` capabilities only come from the server options: an object
+		 * setting them throws, and a function's values for them are ignored.
+		 */
+		capabilities?:
+			| (ServerCapabilities & {
+					tools?: never;
+					prompts?: never;
+					resources?: never;
+					logging?: never;
+			  })
+			| ((ctx: Context<TCustom>) => ServerCapabilities);
+		setup(api: PluginApi<TCustom>): void;
+	};

@@ -49,6 +49,10 @@
 			"types": "./types/adapter.d.ts",
 			"default": "./src/adapter.js"
 		},
+		"./plugin": {
+			"types": "./types/plugin.d.ts",
+			"default": "./src/plugin.js"
+		},
 		"./method-policy": {
 			"types": "./types/method-policy.d.ts",
 			"default": "./src/method-policy.js"
@@ -75,6 +79,9 @@
 			],
 			"adapter": [
 				"./types/adapter.d.ts"
+			],
+			"plugin": [
+				"./types/plugin.d.ts"
 			],
 			"method-policy": [
 				"./types/method-policy.d.ts"

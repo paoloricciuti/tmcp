@@ -599,9 +599,9 @@ export const ResourceListChangedNotificationSchema = v.object({
 
 /**
  * Notification types requested on a per-request subscription stream. Every field
- * is opt-in.
+ * is opt-in. Unknown keys are kept so plugins can validate their own filters.
  */
-const SubscriptionFilterSchema = v.object({
+const SubscriptionFilterSchema = v.looseObject({
 	toolsListChanged: v.optional(v.boolean()),
 	promptsListChanged: v.optional(v.boolean()),
 	resourcesListChanged: v.optional(v.boolean()),

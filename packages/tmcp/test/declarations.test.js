@@ -136,4 +136,46 @@ server.tools([{ name: 'plain', description: 'Plain' }]);
 		});
 		expect(diagnostics).toEqual([]);
 	});
+
+	it('lets plugins add fields to tools and templates', () => {
+		const { diagnostics } = check({
+			'src/index.ts': `
+import { McpServer } from 'tmcp';
+import { defineTool } from 'tmcp/tool';
+import { defineTemplate } from 'tmcp/template';
+import { definePlugin } from 'tmcp/plugin';
+
+declare module 'tmcp' {
+	interface ToolExtensions {
+		taskSupport?: 'optional' | 'required';
+	}
+	interface TemplateExtensions {
+		owner?: string;
+	}
+}
+
+const plugin = definePlugin({
+	name: 'com.example/plugin',
+	setup(api) {
+		api.list('tool', (entry, registration) => {
+			const support: 'optional' | 'required' | undefined = registration.taskSupport;
+			return entry;
+		});
+		api.list('template', (entry, registration) => {
+			const owner: string | undefined = registration.owner;
+			return entry;
+		});
+	},
+});
+
+const server = new McpServer({ name: 'server', version: '1.0.0' }, { adapter: undefined, plugins: [plugin] });
+server.tool({ name: 'a', description: 'A', taskSupport: 'optional' }, () => ({ content: [] }));
+server.tool(defineTool({ name: 'b', description: 'B', taskSupport: 'required' }, () => ({ content: [] })));
+// @ts-expect-error the field is typed by the augmentation
+server.tool({ name: 'c', description: 'C', taskSupport: 'nope' }, () => ({ content: [] }));
+server.template(defineTemplate({ name: 'd', description: 'D', uri: 'd://{id}', owner: 'me' }, () => ({ contents: [] })));
+`,
+		});
+		expect(diagnostics).toEqual([]);
+	});
 });

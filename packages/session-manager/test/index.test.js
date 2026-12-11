@@ -116,4 +116,28 @@ describe('InMemorySubscriptionManager', () => {
 		await expect(manager.send(notification)).resolves.toBeUndefined();
 		expect(attempts).toBe(2);
 	});
+
+	it('uses the matches callback instead of the core filters when present', async () => {
+		const manager = new InMemorySubscriptionManager();
+		/** @type {string[]} */
+		const sent = [];
+		await manager.create(
+			{ id: 1, origin: 'test', filters: { taskIds: ['t1'] } },
+			{
+				acknowledge() {},
+				send(notification) {
+					sent.push(notification.method);
+				},
+				close() {},
+				matches: (notification) =>
+					notification.method === 'notifications/tasks',
+			},
+		);
+		await manager.send({
+			jsonrpc: '2.0',
+			method: 'notifications/tools/list_changed',
+		});
+		await manager.send({ jsonrpc: '2.0', method: 'notifications/tasks' });
+		expect(sent).toEqual(['notifications/tasks']);
+	});
 });

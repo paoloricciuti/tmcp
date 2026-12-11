@@ -388,7 +388,7 @@ new McpServer(serverInfo, options);
 ```
 
 - `serverInfo`: Server metadata (name, version, description)
-- `options`: Configuration object with optional adapter (for schema conversion) and capabilities
+- `options`: Configuration object with optional adapter (for schema conversion), capabilities, and [plugins](#plugins)
 
 > [!IMPORTANT]
 > While the adapter is optional (you can opt out by explicitly passing `adapter: undefined`) without an adapter the server cannot accept inputs, produce structured outputs, or request elicitations at all only do this for very simple servers.
@@ -862,6 +862,115 @@ server.on('broadcast', ({ request }) => {
 	console.log('Broadcasting:', request.method);
 });
 ```
+
+## Plugins
+
+Plugins extend `McpServer` without changing tmcp itself. A plugin can add new JSON-RPC methods, advertise capabilities and [MCP extensions](https://modelcontextprotocol.io/extensions/overview), and run code around requests, tools, prompts, resources, input requests, and notifications.
+
+Create a plugin with `definePlugin` from `tmcp/plugin` and pass it to the `plugins` option. Plugins can only be registered when the server is created.
+
+```javascript
+import { McpServer, McpError } from 'tmcp';
+import { definePlugin } from 'tmcp/plugin';
+
+const rate_limit = (limiter) =>
+	definePlugin({
+		name: 'com.example/rate-limit',
+		setup(api) {
+			api.handle(
+				async (request, next) => {
+					if (await limiter.isLimited(request.ctx.sessionId)) {
+						throw new McpError(-32000, 'Too many requests');
+					}
+					return next();
+				},
+				{ methods: ['tools/call'] },
+			);
+		},
+	});
+
+const server = new McpServer(
+	{ name: 'my-server', version: '1.0.0' },
+	{
+		adapter,
+		capabilities: { tools: {} },
+		plugins: [rate_limit(limiter)],
+	},
+);
+```
+
+A plugin has these fields:
+
+- `name`: a unique name. A reverse-DNS name such as `com.example/rate-limit` is recommended.
+- `setup(api)`: called once, synchronously, when the server is created. Register methods and hooks here; calling them later throws.
+- `enforce` (optional): `'pre'` runs the plugin before the others and `'post'` after them.
+- `capabilities` (optional): capabilities to merge into `initialize` and `server/discover`, as an object or a function that receives `ctx`. Put MCP extensions under `extensions`, keyed by a `{vendor-prefix}/{name}` id. Plugins can't set the core `tools`, `prompts`, `resources`, and `logging` capabilities.
+
+The middleware of the first plugin is the outermost.
+
+### Adding methods
+
+`api.method(name, handler, options)` adds a JSON-RPC method and `api.notification(name, handler, options)` adds a notification handler. Plugins can't replace core methods such as `tools/call`: use the hooks below to change how they behave.
+
+```javascript
+const TASKS = 'io.modelcontextprotocol/tasks';
+
+definePlugin({
+	name: TASKS,
+	capabilities: { extensions: { [TASKS]: {} } },
+	setup(api) {
+		api.method('tasks/get', ({ taskId }) => store.get(taskId), {
+			requires: TASKS,
+			mcpNameHeader: (params) => params.taskId,
+		});
+	},
+});
+```
+
+| Option            | Default | Description                                                                                                                                          |
+| ----------------- | ------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `session`         | `true`  | Allow the method on session-negotiated requests.                                                                                                     |
+| `stateless`       | `true`  | Allow the method on per-request (stateless) requests.                                                                                                |
+| `requires`        |         | Extension id the client must declare. Otherwise tmcp answers with `-32021`.                                                                          |
+| `cache`           | `false` | Add `ttlMs` and `cacheScope` to per-request results, using the server `cache` option.                                                                |
+| `inputRequests`   | `false` | Let `elicitation()` and `message()` end a per-request call with an `InputRequiredResult`. The handler runs again on every retry.                     |
+| `mcpNameHeader`   |         | Returns the value the `Mcp-Name` HTTP header must match.                                                                                             |
+| `mcpParamHeaders` |         | Returns `{ inputSchema, arguments }`: the `Mcp-Param-*` HTTP headers declared by `x-mcp-header` annotations in `inputSchema` must match `arguments`. |
+
+### Hooks
+
+- `api.handle(middleware, { methods? })`: middleware around every method handler, or only the listed methods. Call `next(params?)` to run the handler, or return a value to answer the request yourself.
+- `api.wrap(kind, middleware)`: middleware around the execution of a `'tool'`, `'prompt'`, or `'resource'`, after it has been found and its input validated. The middleware receives the `registration`, the validated `input`, and `ctx`. `next({ input?, signal? })` can replace the input or the `ctx.signal` of the handler.
+- `api.list(kind, transform)`: change or hide (by returning `null`) the entries of `tools/list`, `prompts/list`, `resources/list`, and `resources/templates/list` before pagination.
+- `api.input(middleware)`: middleware around `elicitation()` and `message()`. Return the client's answer yourself or call `next()` for the default behavior.
+- `api.outgoing(middleware)`: middleware around outgoing notifications. Skip `next()` to drop one.
+- `api.subscriptions({ key, accept, matches })`: add a filter key to `subscriptions/listen`.
+
+> [!WARNING]
+> When there is no open session, `elicitation()` and `message()` stop the handler with a private error so that tmcp can ask the client to retry. Middleware that catches errors must rethrow it: use `isInputRequired(error)` to detect it.
+
+### Helpers
+
+- `api.server`: the `McpServer` instance.
+- `api.notify(method, params)`: send a notification to the client of the current request.
+- `api.broadcast(method, params, { subscriptionOnly })`: send a notification to every client and subscription stream.
+- `api.clientSupports(id)` / `api.requireExtension(id)`: check, or require, that the client declared an extension.
+- `api.toJsonSchema(schema)`: convert a schema to JSON Schema with the server `adapter`.
+- `api.local()`: a value bound to the current async context, with `get()` and `run(value, fn)`.
+
+### Typing custom fields
+
+Plugins can add typed fields to tools, prompts, resources, and templates by augmenting `ToolExtensions`, `PromptExtensions`, `ResourceExtensions`, and `TemplateExtensions`. Hooks receive these fields on `registration`.
+
+```typescript
+declare module 'tmcp' {
+	interface ToolExtensions {
+		taskSupport?: 'optional' | 'required';
+	}
+}
+```
+
+See the [plugins documentation](https://tmcp.io/docs/core/plugins) for the full reference.
 
 ## Advanced Examples
 

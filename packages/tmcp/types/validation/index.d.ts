@@ -504,7 +504,7 @@ export const SubscriptionsListenRequestSchema: v.ObjectSchema<{
              */
             readonly progressToken: v.OptionalSchema<v.UnionSchema<[v.StringSchema<undefined>, v.SchemaWithPipe<readonly [v.NumberSchema<undefined>, v.IntegerAction<number, undefined>]>], undefined>, undefined>;
         }, undefined>;
-        readonly notifications: v.ObjectSchema<{
+        readonly notifications: v.LooseObjectSchema<{
             readonly toolsListChanged: v.OptionalSchema<v.BooleanSchema<undefined>, undefined>;
             readonly promptsListChanged: v.OptionalSchema<v.BooleanSchema<undefined>, undefined>;
             readonly resourcesListChanged: v.OptionalSchema<v.BooleanSchema<undefined>, undefined>;
@@ -530,7 +530,7 @@ export const SubscriptionsAcknowledgedNotificationSchema: v.ObjectSchema<{
         readonly _meta: v.LooseObjectSchema<{
             readonly "io.modelcontextprotocol/subscriptionId": v.UnionSchema<[v.StringSchema<undefined>, v.SchemaWithPipe<readonly [v.NumberSchema<undefined>, v.IntegerAction<number, undefined>]>], undefined>;
         }, undefined>;
-        readonly notifications: v.ObjectSchema<{
+        readonly notifications: v.LooseObjectSchema<{
             readonly toolsListChanged: v.OptionalSchema<v.BooleanSchema<undefined>, undefined>;
             readonly promptsListChanged: v.OptionalSchema<v.BooleanSchema<undefined>, undefined>;
             readonly resourcesListChanged: v.OptionalSchema<v.BooleanSchema<undefined>, undefined>;
@@ -2606,9 +2606,9 @@ declare const InputRequestsSchema: v.RecordSchema<v.StringSchema<undefined>, v.U
 declare const RequestIdSchema: v.UnionSchema<[v.StringSchema<undefined>, v.SchemaWithPipe<readonly [v.NumberSchema<undefined>, v.IntegerAction<number, undefined>]>], undefined>;
 /**
  * Notification types requested on a per-request subscription stream. Every field
- * is opt-in.
+ * is opt-in. Unknown keys are kept so plugins can validate their own filters.
  */
-declare const SubscriptionFilterSchema: v.ObjectSchema<{
+declare const SubscriptionFilterSchema: v.LooseObjectSchema<{
     readonly toolsListChanged: v.OptionalSchema<v.BooleanSchema<undefined>, undefined>;
     readonly promptsListChanged: v.OptionalSchema<v.BooleanSchema<undefined>, undefined>;
     readonly resourcesListChanged: v.OptionalSchema<v.BooleanSchema<undefined>, undefined>;

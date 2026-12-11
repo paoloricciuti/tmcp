@@ -436,6 +436,116 @@ describe('strict per-request HTTP runtime', () => {
 		}
 	});
 
+	it('uses the method policy and mcpNameHeader of plugin methods', async () => {
+		const server = new McpServer(
+			{ name: 'strict-http', version: '1.0.0' },
+			{
+				adapter: undefined,
+				plugins: [
+					{
+						name: 'com.example/tasks',
+						setup(api) {
+							api.method('tasks/get', (params) => params, {
+								mcpNameHeader: (params) => params.taskId,
+							});
+							api.method('tasks/session-only', () => ({}), {
+								stateless: false,
+							});
+						},
+					},
+				],
+			},
+		);
+		const transport = new HttpTransport(server, { path: '/mcp' });
+
+		const disallowed = await transport.respond(
+			post_request(modern_message('tasks/session-only')),
+		);
+		expect(disallowed?.status).toBe(404);
+
+		const body = modern_message('tasks/get', { taskId: 'task-1' });
+		const missing_name = await transport.respond(post_request(body));
+		expect(missing_name?.status).toBe(400);
+		await expect(missing_name?.json()).resolves.toMatchObject({
+			error: { code: -32020 },
+		});
+
+		const response = await transport.respond(
+			post_request(body, { headers: { 'Mcp-Name': 'task-1' } }),
+		);
+		expect(response?.status).toBe(200);
+		const [result] = await event_messages(
+			/** @type {Response} */ (response),
+		);
+		expect(result).toMatchObject({
+			result: { taskId: 'task-1', resultType: 'complete' },
+		});
+	});
+
+	it('validates the mcpParamHeaders of plugin methods', async () => {
+		const handler = vi.fn(() => ({}));
+		const server = new McpServer(
+			{ name: 'strict-http', version: '1.0.0' },
+			{
+				adapter: undefined,
+				plugins: [
+					{
+						name: 'com.example/events',
+						setup(api) {
+							api.method('events/poll', handler, {
+								mcpNameHeader: (params) => params.name,
+								mcpParamHeaders: async (params) => ({
+									inputSchema: {
+										type: 'object',
+										properties: {
+											region: {
+												type: 'string',
+												'x-mcp-header': 'Region',
+											},
+										},
+									},
+									arguments: params.arguments ?? {},
+								}),
+							});
+						},
+					},
+				],
+			},
+		);
+		const transport = new HttpTransport(server, { path: '/mcp' });
+		const body = modern_message('events/poll', {
+			name: 'incident.created',
+			arguments: { region: 'us-west1' },
+		});
+		const name = { 'Mcp-Name': 'incident.created' };
+
+		for (const headers of [
+			name,
+			{ ...name, 'Mcp-Param-Region': 'eu-west1' },
+		]) {
+			const response = await transport.respond(
+				post_request(body, { headers }),
+			);
+			expect(response?.status).toBe(400);
+			await expect(response?.json()).resolves.toMatchObject({
+				error: { code: -32020 },
+			});
+		}
+		expect(handler).not.toHaveBeenCalled();
+
+		const response = await transport.respond(
+			post_request(body, {
+				headers: { ...name, 'Mcp-Param-Region': 'us-west1' },
+			}),
+		);
+		expect(response?.status).toBe(200);
+		const [result] = await event_messages(
+			/** @type {Response} */ (response),
+		);
+		expect(result).toMatchObject({ result: { resultType: 'complete' } });
+		expect(handler).toHaveBeenCalledOnce();
+	});
+
 	it('rejects JSON-RPC responses on the modern path', async () => {
 		const server = new McpServer(
 			{ name: 'strict-http', version: '1.0.0' },

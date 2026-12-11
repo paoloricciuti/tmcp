@@ -49,7 +49,7 @@ import {
 import { isPerRequestMethodAllowed } from 'tmcp/method-policy';
 import {
 	validate_request_headers,
-	validate_tool_parameter_headers,
+	validate_parameter_headers,
 } from './request-headers.js';
 
 const PER_REQUEST_METADATA_KEYS = [
@@ -634,7 +634,14 @@ export class HttpTransport {
 	 */
 	async #preflight_per_request(body, request, id) {
 		try {
-			validate_request_headers(request.headers, body);
+			validate_request_headers(
+				request.headers,
+				body,
+				typeof this.#server.mcpNameHeader === 'function'
+					? (method, params) =>
+							this.#server.mcpNameHeader(method, params)
+					: undefined,
+			);
 			const requested_version =
 				body.params?._meta?.['io.modelcontextprotocol/protocolVersion'];
 			const supported = getPerRequestProtocolVersions();
@@ -647,10 +654,11 @@ export class HttpTransport {
 					{ supported, requested: requested_version },
 				);
 			}
-			if (
-				!isPerRequestMethodAllowed(body.method) ||
-				!this.#server.hasMethod(body.method)
-			) {
+			const allowed =
+				typeof this.#server.isMethodAllowed === 'function'
+					? this.#server.isMethodAllowed(body.method, true)
+					: isPerRequestMethodAllowed(body.method);
+			if (!allowed || !this.#server.hasMethod(body.method)) {
 				return this.#json_rpc_error(
 					404,
 					id,
@@ -672,12 +680,26 @@ export class HttpTransport {
 					body.params.name,
 					args,
 					(input_schema, tool_args) =>
-						validate_tool_parameter_headers(
+						validate_parameter_headers(
 							request.headers,
 							input_schema,
 							tool_args,
 						),
 				);
+			} else if (typeof this.#server.mcpParamHeaders === 'function') {
+				const param_headers = await this.#server.mcpParamHeaders(
+					body.method,
+					body.params,
+				);
+				if (param_headers !== undefined) {
+					validate_parameter_headers(
+						request.headers,
+						/** @type {Record<string, unknown>} */ (
+							param_headers.inputSchema
+						),
+						param_headers.arguments,
+					);
+				}
 			}
 			return null;
 		} catch (error) {

@@ -57,8 +57,9 @@ function required_header(headers, name) {
  * request or notification.
  * @param {Headers} headers
  * @param {Record<string, any>} message
+ * @param {(method: string, params: unknown) => string | undefined} [mcp_name_header] Value `Mcp-Name` must match for methods that are not in core, or `undefined` when the method doesn't use it
  */
-export function validate_request_headers(headers, message) {
+export function validate_request_headers(headers, message, mcp_name_header) {
 	const protocol_version = required_header(headers, 'MCP-Protocol-Version');
 	const body_version =
 		message.params?._meta?.['io.modelcontextprotocol/protocolVersion'];
@@ -80,7 +81,15 @@ export function validate_request_headers(headers, message) {
 				  message.method === 'prompts/get'
 				? 'name'
 				: undefined;
-	if (name_field === undefined) return;
+	if (name_field === undefined) {
+		const expected = mcp_name_header?.(message.method, message.params);
+		if (expected === undefined) return;
+		const name = required_header(headers, 'Mcp-Name');
+		if (decode_value(name, 'Mcp-Name') !== expected) {
+			header_mismatch(`Mcp-Name does not match the request`);
+		}
+		return;
+	}
 	const name = required_header(headers, 'Mcp-Name');
 	const decoded_name = decode_value(name, 'Mcp-Name');
 	if (
@@ -207,13 +216,14 @@ function value_at_path(args, path) {
 }
 
 /**
- * Validate recognized `Mcp-Param-*` headers against annotated tool
- * parameters.
+ * Validate recognized `Mcp-Param-*` headers against the annotated
+ * properties of a JSON Schema (a tool `inputSchema`, or one returned by a
+ * plugin method's `mcpParamHeaders`).
  * @param {Headers} headers
  * @param {Record<string, unknown>} input_schema
  * @param {Record<string, unknown>} args
  */
-export function validate_tool_parameter_headers(headers, input_schema, args) {
+export function validate_parameter_headers(headers, input_schema, args) {
 	for (const annotation of parameter_headers(input_schema)) {
 		const header_name = `Mcp-Param-${annotation.name}`;
 		const header = headers.get(header_name);
@@ -245,7 +255,9 @@ export function validate_tool_parameter_headers(headers, input_schema, args) {
 			matches = Number.isSafeInteger(number) && number === body.value;
 		}
 		if (!matches) {
-			header_mismatch(`${header_name} does not match the tool arguments`);
+			header_mismatch(
+				`${header_name} does not match the request arguments`,
+			);
 		}
 	}
 }

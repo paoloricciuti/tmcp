@@ -1,6 +1,8 @@
 /**
  * Determine whether a notification belongs on a subscription stream.
  * Distributed managers can use this directly or maintain equivalent indexes.
+ * It only knows the core filters: prefer `callbacks.matches` when the server
+ * provides it, because it also covers filters added by plugins.
  */
 export function matchesSubscription(filters: SubscriptionFilter, notification: JSONRPCRequest): boolean;
 /**
@@ -83,6 +85,7 @@ export type SubscriptionCallbacks = {
     acknowledge: () => void | Promise<void>;
     send: (notification: JSONRPCRequest) => void | Promise<void>;
     close: (reason: "closed" | "cancelled") => void | Promise<void>;
+    matches?: (notification: JSONRPCRequest) => boolean;
 };
 import type { SubscriptionFilter } from "tmcp";
 import type { JSONRPCRequest } from "json-rpc-2.0";
