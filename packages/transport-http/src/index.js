@@ -634,7 +634,14 @@ export class HttpTransport {
 	 */
 	async #preflight_per_request(body, request, id) {
 		try {
-			validate_request_headers(request.headers, body);
+			validate_request_headers(
+				request.headers,
+				body,
+				typeof this.#server.mcpNameHeader === 'function'
+					? (method, params) =>
+							this.#server.mcpNameHeader(method, params)
+					: undefined,
+			);
 			const requested_version =
 				body.params?._meta?.['io.modelcontextprotocol/protocolVersion'];
 			const supported = getPerRequestProtocolVersions();
@@ -647,10 +654,11 @@ export class HttpTransport {
 					{ supported, requested: requested_version },
 				);
 			}
-			if (
-				!isPerRequestMethodAllowed(body.method) ||
-				!this.#server.hasMethod(body.method)
-			) {
+			const allowed =
+				typeof this.#server.isMethodAllowed === 'function'
+					? this.#server.isMethodAllowed(body.method, true)
+					: isPerRequestMethodAllowed(body.method);
+			if (!allowed || !this.#server.hasMethod(body.method)) {
 				return this.#json_rpc_error(
 					404,
 					id,

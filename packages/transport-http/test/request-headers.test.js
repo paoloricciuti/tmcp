@@ -96,6 +96,54 @@ describe('standard per-request headers', () => {
 	});
 });
 
+describe('plugin mcpNameHeader values', () => {
+	/** @param {string} method @param {any} params */
+	const mcp_name_header = (method, params) =>
+		method === 'tasks/get' ? params?.taskId : undefined;
+
+	it('requires Mcp-Name to match the mcpNameHeader value of plugin methods', () => {
+		const headers = {
+			'MCP-Protocol-Version': '2026-07-28',
+			'Mcp-Method': 'tasks/get',
+		};
+		const body = message('tasks/get', { taskId: 'task-1' });
+		expect(() =>
+			validate_request_headers(
+				new Headers({ ...headers, 'Mcp-Name': 'task-1' }),
+				body,
+				mcp_name_header,
+			),
+		).not.toThrow();
+		expect(() =>
+			validate_request_headers(
+				new Headers(headers),
+				body,
+				mcp_name_header,
+			),
+		).toThrow(expect.objectContaining({ code: HEADER_MISMATCH }));
+		expect(() =>
+			validate_request_headers(
+				new Headers({ ...headers, 'Mcp-Name': 'task-2' }),
+				body,
+				mcp_name_header,
+			),
+		).toThrow(expect.objectContaining({ code: HEADER_MISMATCH }));
+	});
+
+	it('does not require Mcp-Name for methods without an mcpNameHeader', () => {
+		expect(() =>
+			validate_request_headers(
+				new Headers({
+					'MCP-Protocol-Version': '2026-07-28',
+					'Mcp-Method': 'tasks/list',
+				}),
+				message('tasks/list'),
+				mcp_name_header,
+			),
+		).not.toThrow();
+	});
+});
+
 describe('tool parameter headers', () => {
 	const schema = {
 		type: 'object',

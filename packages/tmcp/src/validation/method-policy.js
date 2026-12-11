@@ -76,3 +76,25 @@ export const MRTR_METHODS = new Set([
 	'prompts/get',
 	'resources/read',
 ]);
+
+/**
+ * Methods and notifications defined by the core protocol. Plugins cannot
+ * register handlers for these names, even when the server has not enabled the
+ * matching capability; they wrap core behavior through hooks instead.
+ */
+export const CORE_METHODS = new Set([
+	...Object.keys(method_policy),
+	...CACHEABLE_METHODS,
+	...MRTR_METHODS,
+	'completion/complete',
+	'notifications/cancelled',
+	'notifications/message',
+	'notifications/prompts/list_changed',
+	'notifications/resources/list_changed',
+	'notifications/resources/updated',
+	'notifications/subscriptions/acknowledged',
+	'notifications/tools/list_changed',
+	'elicitation/create',
+	'roots/list',
+	'sampling/createMessage',
+]);

@@ -21,6 +21,7 @@ export function isInputRequired(error: unknown): boolean;
  * Return the per-request protocol versions supported by tmcp.
  */
 export function getPerRequestProtocolVersions(): string[];
+export * from "./internal/extensions.js";
 export class McpServer<StandardSchema extends StandardSchemaV1 | undefined = undefined, CustomContext extends Record<string, unknown> | undefined = undefined> {
     constructor(server_info: ServerInfo, options: ServerOptions<StandardSchema>);
     roots: Array<{
@@ -87,6 +88,20 @@ export class McpServer<StandardSchema extends StandardSchemaV1 | undefined = und
         [key: string]: unknown;
     }) | undefined;
     on<TEvent extends keyof McpEvents>(event: TEvent, callback: McpEvents[TEvent], options?: AddEventListenerOptions): () => void;
+    /**
+     * Check whether a method can be called on a session-negotiated or a
+     * per-request (stateless) request. Unknown methods are allowed here; use
+     * `hasMethod()` to check whether they exist.
+     * @param stateless Whether the request carries per-request protocol metadata
+     */
+    isMethodAllowed(method: string, stateless: boolean): boolean;
+    /**
+     * The value the `Mcp-Name` HTTP header must match for a method added by a
+     * plugin, or `undefined` when the method doesn't use one. Core methods
+     * (`tools/call`, `prompts/get`, `resources/read`) are handled by the
+     * transports directly.
+     */
+    mcpNameHeader(method: string, params: unknown): string | undefined;
     /**
      * Use the `defineTool` utility to create a reusable tool and pass it to this method to add it to the server.
      */
@@ -359,6 +374,10 @@ export type ListPromptsResult = ListPromptsResultType;
 export type ListResourceTemplatesResult = ListResourceTemplatesResultType;
 export type ListResourcesResult = ListResourcesResultType;
 export type CompleteResult = CompleteResultType;
+export type ServerCapabilities = ServerCapabilitiesType;
+export type Plugin<TCustom extends Record<string, unknown> | undefined = any> = PluginType<TCustom>;
+export type PluginApi<TCustom extends Record<string, unknown> | undefined = any> = PluginApiType<TCustom>;
+export type MethodOptions<TParams = any> = MethodOptionsType<TParams>;
 import type { StandardSchemaV1 } from "@standard-schema/spec";
 import type { CreatedTool } from "./tool.js";
 import type { AllSame } from "./internal/internal.js";
@@ -401,5 +420,9 @@ import type { ListPromptsResult as ListPromptsResultType } from "./validation/in
 import type { ListResourceTemplatesResult as ListResourceTemplatesResultType } from "./validation/index.js";
 import type { ListResourcesResult as ListResourcesResultType } from "./validation/index.js";
 import type { CompleteResult as CompleteResultType } from "./validation/index.js";
+import type { ServerCapabilities as ServerCapabilitiesType } from "./validation/index.js";
+import type { Plugin as PluginType } from "./internal/internal.js";
+import type { PluginApi as PluginApiType } from "./internal/internal.js";
+import type { MethodOptions as MethodOptionsType } from "./internal/internal.js";
 export { McpError, HEADER_MISMATCH, MISSING_REQUIRED_CLIENT_CAPABILITY, UNSUPPORTED_PROTOCOL_VERSION } from "./validation/index.js";
 //# sourceMappingURL=index.d.ts.map

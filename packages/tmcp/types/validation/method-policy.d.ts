@@ -19,6 +19,12 @@ export const CACHEABLE_METHODS: Set<string>;
  * mistakes are visible.
  */
 export const MRTR_METHODS: Set<string>;
+/**
+ * Methods and notifications defined by the core protocol. Plugins cannot
+ * register handlers for these names, even when the server has not enabled the
+ * matching capability; they wrap core behavior through hooks instead.
+ */
+export const CORE_METHODS: Set<string>;
 export type MethodPolicy = {
     session: boolean;
     stateless: boolean;

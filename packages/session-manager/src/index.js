@@ -7,12 +7,14 @@
 
 /**
  * @typedef {{ id: string | number, origin: string, filters: SubscriptionFilter }} Subscription
- * @typedef {{ acknowledge: () => void | Promise<void>, send: (notification: JSONRPCRequest) => void | Promise<void>, close: (reason: 'closed' | 'cancelled') => void | Promise<void> }} SubscriptionCallbacks
+ * @typedef {{ acknowledge: () => void | Promise<void>, send: (notification: JSONRPCRequest) => void | Promise<void>, close: (reason: 'closed' | 'cancelled') => void | Promise<void>, matches?: (notification: JSONRPCRequest) => boolean }} SubscriptionCallbacks
  */
 
 /**
  * Determine whether a notification belongs on a subscription stream.
  * Distributed managers can use this directly or maintain equivalent indexes.
+ * It only knows the core filters: prefer `callbacks.matches` when the server
+ * provides it, because it also covers filters added by plugins.
  * @param {SubscriptionFilter} filters
  * @param {JSONRPCRequest} notification
  */
@@ -186,15 +188,14 @@ export class InMemorySubscriptionManager extends SubscriptionManager {
 		const deliveries = [];
 		for (const subscriptions of this.#subscriptions.values()) {
 			for (const record of subscriptions.values()) {
-				if (
-					record.close_promise ||
-					!matchesSubscription(
-						record.subscription.filters,
-						notification,
-					)
-				) {
-					continue;
-				}
+				if (record.close_promise) continue;
+				const matches = record.callbacks.matches
+					? record.callbacks.matches(notification)
+					: matchesSubscription(
+							record.subscription.filters,
+							notification,
+						);
+				if (!matches) continue;
 				deliveries.push(this.#enqueue(record, notification));
 			}
 		}
