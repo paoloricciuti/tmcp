@@ -26,6 +26,7 @@
  * 	sessionManager?: { streams?: StreamSessionManager, info?: OptionalizeSessionManager<InfoSessionManager> }
  * 	subscriptionManager?: SubscriptionManager
  * 	disableSse?: boolean
+ * 	maxRequestBodySize?: number
  * }} HttpTransportOptions
  */
 
@@ -137,6 +138,7 @@ export class HttpTransport {
 			cors,
 			allowedOrigins,
 			disableSse,
+			maxRequestBodySize = 4 * 1024 * 1024,
 			subscriptionManager: _subscriptionManager,
 			sessionManager: _sessionManager = {
 				streams: new InMemoryStreamSessionManager(),
@@ -176,6 +178,7 @@ export class HttpTransport {
 			allowedOrigins,
 			sessionManager,
 			disableSse,
+			maxRequestBodySize,
 		};
 		this.#path = path;
 		this.#subscription_manager = subscriptionManager;
@@ -722,10 +725,45 @@ export class HttpTransport {
 			);
 		}
 
+		const max_body_size = this.#options.maxRequestBodySize;
+		const too_large = () =>
+			this.#json_rpc_error(
+				413,
+				null,
+				-32600,
+				'Payload Too Large',
+				`Request body exceeds maxRequestBodySize (${max_body_size} bytes)`,
+				header_is_per_request
+					? undefined
+					: request.headers.get('mcp-session-id') ||
+						this.#options.getSessionId(),
+			);
+
+		const declared_length = Number(request.headers.get('content-length'));
+		if (Number.isFinite(declared_length) && declared_length > max_body_size) {
+			return too_large();
+		}
+
 		/** @type {unknown} */
 		let parsed_body;
 		try {
-			parsed_body = await request.json();
+			let text = '';
+			if (request.body) {
+				const reader = request.body.getReader();
+				const decoder = new TextDecoder();
+				let received = 0;
+				for (;;) {
+					const { done, value } = await reader.read();
+					if (done) break;
+					received += value.byteLength;
+					if (received > max_body_size) {
+						return too_large();
+					}
+					text += decoder.decode(value, { stream: true });
+				}
+				text += decoder.decode();
+			}
+			parsed_body = JSON.parse(text);
 		} catch (error) {
 			const session_id = header_is_per_request
 				? undefined
