@@ -220,6 +220,7 @@ interface HttpTransportOptions {
 	}; // Provide custom managers; defaults to in-memory implementations
 	subscriptionManager?: SubscriptionManager; // Per-request subscription routing
 	disableSse?: boolean; // Disable SSE stream endpoint (GET returns 405)
+	maxRequestBodySize?: number; // Max POST body size in bytes (default: 4 MiB)
 }
 ```
 
@@ -228,6 +229,8 @@ If you omit `sessionManager` the transport creates `InMemoryStreamSessionManager
 If you omit `subscriptionManager`, the transport creates an `InMemorySubscriptionManager`. Supply a distributed implementation when `subscriptions/listen` requests and change publication may reach different server instances.
 
 Requests without an `Origin` header and same-origin browser requests are accepted. When `allowedOrigins` is omitted, cross-origin requests are also accepted and the transport warns on the first one. Set an explicit origin or origin list to restrict access, `[]` to reject every cross-origin request, or `true` to explicitly allow every origin without a warning. This request security policy is intentionally independent from `cors`, which only controls response headers.
+
+POST bodies are capped at `maxRequestBodySize` bytes (default `4 * 1024 * 1024`). Requests whose `Content-Length` exceeds the limit, or whose streamed body grows past it, are rejected with `413 Payload Too Large` without buffering the rest of the body. Set it to `Infinity` to disable the limit (for example, when a reverse proxy already enforces one).
 
 ### Disabling SSE Streams
 

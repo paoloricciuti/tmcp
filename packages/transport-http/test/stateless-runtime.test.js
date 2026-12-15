@@ -394,6 +394,165 @@ describe('strict per-request HTTP runtime', () => {
 		expect(execute).toHaveBeenCalledOnce();
 	});
 
+	describe('maxRequestBodySize', () => {
+		function create_transport(/** @type {number | undefined} */ max) {
+			const execute = vi.fn(() => ({ content: [] }));
+			const server = new McpServer(
+				{ name: 'strict-http', version: '1.0.0' },
+				{ adapter: undefined, capabilities: { tools: {} } },
+			);
+			server.tool({ name: 'probe', description: 'probe' }, execute);
+			const transport = new HttpTransport(server, {
+				path: '/mcp',
+				maxRequestBodySize: max,
+			});
+			return { transport, execute };
+		}
+
+		/** @param {string} padding */
+		function tool_call_body(padding) {
+			return JSON.stringify({
+				jsonrpc: '2.0',
+				id: 1,
+				method: 'tools/call',
+				params: { name: 'probe', arguments: {}, padding },
+			});
+		}
+
+		/**
+		 * Builds a request whose body is a stream (no Content-Length), so the
+		 * transport has to enforce the limit while reading.
+		 * @param {Uint8Array[]} chunks
+		 * @param {() => void} [on_cancel]
+		 */
+		function streamed_request(chunks, on_cancel) {
+			let i = 0;
+			const body = new ReadableStream({
+				pull(controller) {
+					if (i < chunks.length) controller.enqueue(chunks[i++]);
+					else controller.close();
+				},
+				cancel() {
+					on_cancel?.();
+				},
+			});
+			return new Request('http://localhost/mcp', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body,
+				// @ts-expect-error - required by undici for streamed bodies
+				duplex: 'half',
+			});
+		}
+
+		it('rejects a body whose Content-Length exceeds the limit', async () => {
+			const { transport, execute } = create_transport(100);
+			const body = tool_call_body('x'.repeat(200));
+			const response = await transport.respond(
+				new Request('http://localhost/mcp', {
+					method: 'POST',
+					headers: {
+						'content-type': 'application/json',
+						'content-length': String(body.length),
+					},
+					body,
+				}),
+			);
+
+			expect(response?.status).toBe(413);
+			await expect(response?.json()).resolves.toMatchObject({
+				id: null,
+				error: { code: -32600, message: 'Payload Too Large' },
+			});
+			expect(execute).not.toHaveBeenCalled();
+		});
+
+		it('rejects and cancels a streamed body that grows past the limit', async () => {
+			const { transport, execute } = create_transport(100);
+			const on_cancel = vi.fn();
+			const chunk = new Uint8Array(64).fill(0x20);
+			const chunks = Array.from({ length: 1000 }, () => chunk);
+			const response = await transport.respond(
+				streamed_request(chunks, on_cancel),
+			);
+
+			expect(response?.status).toBe(413);
+			expect(on_cancel).toHaveBeenCalledOnce();
+			expect(execute).not.toHaveBeenCalled();
+		});
+
+		it('accepts a streamed body under the limit', async () => {
+			const { transport, execute } = create_transport(1024);
+			const encoded = new TextEncoder().encode(tool_call_body(''));
+			const response = await transport.respond(
+				streamed_request([
+					encoded.slice(0, 10),
+					encoded.slice(10, 40),
+					encoded.slice(40),
+				]),
+			);
+
+			expect(response?.status).toBe(200);
+			await response?.text();
+			expect(execute).toHaveBeenCalledOnce();
+		});
+
+		it('defaults to 4 MiB', async () => {
+			const { transport, execute } = create_transport(undefined);
+			const ok = await transport.respond(
+				new Request('http://localhost/mcp', {
+					method: 'POST',
+					headers: { 'content-type': 'application/json' },
+					body: tool_call_body('x'.repeat(1024 * 1024)),
+				}),
+			);
+			expect(ok?.status).toBe(200);
+			await ok?.text();
+			expect(execute).toHaveBeenCalledOnce();
+
+			const too_big = await transport.respond(
+				new Request('http://localhost/mcp', {
+					method: 'POST',
+					headers: { 'content-type': 'application/json' },
+					body: tool_call_body('x'.repeat(4 * 1024 * 1024)),
+				}),
+			);
+			expect(too_big?.status).toBe(413);
+			expect(execute).toHaveBeenCalledOnce();
+		});
+
+		it('can be disabled with Infinity', async () => {
+			const { transport, execute } = create_transport(Infinity);
+			const response = await transport.respond(
+				new Request('http://localhost/mcp', {
+					method: 'POST',
+					headers: { 'content-type': 'application/json' },
+					body: tool_call_body('x'.repeat(5 * 1024 * 1024)),
+				}),
+			);
+			expect(response?.status).toBe(200);
+			await response?.text();
+			expect(execute).toHaveBeenCalledOnce();
+		});
+
+		it.each([-1, 1.5, NaN, '1024'])(
+			'throws on invalid maxRequestBodySize %s',
+			(value) => {
+				const server = new McpServer(
+					{ name: 'strict-http', version: '1.0.0' },
+					{ adapter: undefined },
+				);
+				expect(
+					() =>
+						new HttpTransport(server, {
+							path: '/mcp',
+							maxRequestBodySize: /** @type {any} */ (value),
+						}),
+				).toThrow(TypeError);
+			},
+		);
+	});
+
 	it('returns unsupported versions as HTTP 400 before opening SSE', async () => {
 		const server = new McpServer(
 			{ name: 'strict-http', version: '1.0.0' },
