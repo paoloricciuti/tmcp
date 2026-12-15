@@ -2,9 +2,36 @@
  * @import { StreamSessionManager, InfoSessionManager } from '@tmcp/session-manager';
  */
 
+import { createHash } from 'node:crypto';
 import { Client } from 'pg';
 
 export { PostgresSubscriptionManager } from './subscription.js';
+
+/** @param {string} identifier */
+function quote_identifier(identifier) {
+	return `"${identifier.replaceAll('"', '""')}"`;
+}
+
+/**
+ * Derives a fixed-length, SQL-safe token from a session id to be used in
+ * LISTEN/UNLISTEN/pg_notify channel names. Session ids are client controlled
+ * so they must never be interpolated in a query and hashing them also avoids
+ * NUL bytes, `:` delimiter confusion and NAMEDATALEN (63 bytes) truncation.
+ * @param {string} id
+ */
+function channel_token(id) {
+	return createHash('sha256').update(id).digest('hex').slice(0, 32);
+}
+
+/** @param {string} id */
+function session_channel(id) {
+	return `session:${channel_token(id)}`;
+}
+
+/** @param {string} id */
+function delete_channel(id) {
+	return `delete:session:${channel_token(id)}`;
+}
 
 /**
  * @implements {StreamSessionManager}
@@ -37,6 +64,12 @@ export class PostgresStreamSessionManager {
 	#controllers = new Map();
 
 	/**
+	 * Maps channel tokens back to the original session id
+	 * @type {Map<string, string>}
+	 */
+	#tokens = new Map();
+
+	/**
 	 * @param {Object} options
 	 * @param {string} options.connectionString The connection string to connect to Postgres
 	 * @param {string} [options.tableName] The table name to use for storing sessions, it defaults to 'tmcp_sessions'
@@ -53,38 +86,45 @@ export class PostgresStreamSessionManager {
 		if (create) {
 			this.#connected = this.#connected.then(async () => {
 				await this.#client.query(
-					`CREATE TABLE IF NOT EXISTS "${table_name}" (id TEXT PRIMARY KEY, updated_at TIMESTAMP DEFAULT NOW())`,
+					`CREATE TABLE IF NOT EXISTS ${quote_identifier(table_name)} (id TEXT PRIMARY KEY, updated_at TIMESTAMP DEFAULT NOW())`,
 				);
 			});
 		}
 
 		this.#client.on('notification', (msg) => {
 			let [command, ...rest] = msg.channel.split(':');
-			// this will get notifications both for `session:id` and `delete:session:id`
+			// this will get notifications both for `session:token` and `delete:session:token`
 			// so depending on the command we either send data or close the stream and unlisten
-			const notification_id = command === 'delete' ? rest[1] : rest[0];
+			const token = command === 'delete' ? rest[1] : rest[0];
+			const notification_id = this.#tokens.get(token);
+
+			// if the notification doesn't match a session handled by this instance, ignore it
+			if (notification_id == null) return;
 
 			const controller = this.#controllers.get(notification_id);
 
-			// if the notification id doesn't match the current session id, ignore it
-			// we need to use multiple listeners because every listener will have
 			if (!controller) return;
 
 			if (command === 'delete') {
 				this.#client.query(
-					`DELETE FROM "${this.#table_name}" WHERE id=$1`,
+					`DELETE FROM ${quote_identifier(this.#table_name)} WHERE id=$1`,
 					[notification_id],
 				);
 				this.#client.query(
-					`UNLISTEN "delete:session:${notification_id}"`,
+					`UNLISTEN ${quote_identifier(delete_channel(notification_id))}`,
 				);
-				this.#client.query(`UNLISTEN "session:${notification_id}"`);
+				this.#client.query(
+					`UNLISTEN ${quote_identifier(session_channel(notification_id))}`,
+				);
 				try {
 					controller.close();
 				} catch {
 					// could error if the controller is already closed
 				}
 				clearInterval(this.#intervals.get(notification_id));
+				this.#intervals.delete(notification_id);
+				this.#controllers.delete(notification_id);
+				this.#tokens.delete(token);
 				return;
 			} else {
 				controller.enqueue(this.#text_encoder.encode(msg.payload));
@@ -101,7 +141,7 @@ export class PostgresStreamSessionManager {
 		const expire_seconds = 7;
 
 		await this.#client.query(
-			`INSERT INTO "${this.#table_name}" (id) VALUES ($1)`,
+			`INSERT INTO ${quote_identifier(this.#table_name)} (id) VALUES ($1)`,
 			[id],
 		);
 
@@ -109,15 +149,20 @@ export class PostgresStreamSessionManager {
 			id,
 			setInterval(() => {
 				this.#client.query(
-					`UPDATE "${this.#table_name}" SET updated_at=NOW() WHERE id=$1`,
+					`UPDATE ${quote_identifier(this.#table_name)} SET updated_at=NOW() WHERE id=$1`,
 					[id],
 				);
 			}, expire_seconds * 1000),
 		);
 
-		await this.#client.query(`LISTEN "session:${id}"`);
-		await this.#client.query(`LISTEN "delete:session:${id}"`);
+		this.#tokens.set(channel_token(id), id);
 		this.#controllers.set(id, controller);
+		await this.#client.query(
+			`LISTEN ${quote_identifier(session_channel(id))}`,
+		);
+		await this.#client.query(
+			`LISTEN ${quote_identifier(delete_channel(id))}`,
+		);
 	}
 
 	/**
@@ -125,10 +170,16 @@ export class PostgresStreamSessionManager {
 	 */
 	async delete(id) {
 		await this.#connected;
-		await this.#client.query(`UNLISTEN "session:${id}"`);
-		await this.#client.query(`UNLISTEN "delete:session:${id}"`);
+		await this.#client.query(
+			`UNLISTEN ${quote_identifier(session_channel(id))}`,
+		);
 		clearInterval(this.#intervals.get(id));
-		await this.#client.query(`NOTIFY "delete:session:${id}"`);
+		// we keep listening on the delete channel so that the instance owning
+		// the stream (possibly this one) can close it and clean up
+		await this.#client.query('SELECT pg_notify($1, $2)', [
+			delete_channel(id),
+			'',
+		]);
 	}
 
 	/**
@@ -137,7 +188,7 @@ export class PostgresStreamSessionManager {
 	async has(id) {
 		await this.#connected;
 		const res = await this.#client.query(
-			`SELECT 1 FROM "${this.#table_name}" WHERE id=$1`,
+			`SELECT 1 FROM ${quote_identifier(this.#table_name)} WHERE id=$1`,
 			[id],
 		);
 		return (res.rowCount ?? 0) > 0;
@@ -150,18 +201,24 @@ export class PostgresStreamSessionManager {
 	async send(sessions, data) {
 		if (sessions == null) {
 			const res = await this.#client.query(
-				`SELECT id FROM "${this.#table_name}" WHERE updated_at > NOW() - INTERVAL '10 seconds'`,
+				`SELECT id FROM ${quote_identifier(this.#table_name)} WHERE updated_at > NOW() - INTERVAL '10 seconds'`,
 			);
 			// cleanup old sessions...don't await this
 			this.#client.query(
-				`DELETE FROM "${this.#table_name}" WHERE updated_at <= NOW() - INTERVAL '10 seconds'`,
+				`DELETE FROM ${quote_identifier(this.#table_name)} WHERE updated_at <= NOW() - INTERVAL '10 seconds'`,
 			);
 			for (let row of res.rows) {
-				this.#client.query(`NOTIFY "session:${row.id}", ${data}`);
+				this.#client.query('SELECT pg_notify($1, $2)', [
+					session_channel(row.id),
+					data,
+				]);
 			}
 		} else {
 			for (let session of sessions ?? []) {
-				this.#client.query(`NOTIFY "session:${session}", ${data}`);
+				this.#client.query('SELECT pg_notify($1, $2)', [
+					session_channel(session),
+					data,
+				]);
 			}
 		}
 	}
@@ -234,7 +291,7 @@ export class PostgresInfoSessionManager {
 			this.#connected = this.#connected.then(async () => {
 				for (let table_name of Object.values(table_names)) {
 					await this.#client.query(
-						`CREATE TABLE IF NOT EXISTS "${table_name}" (id TEXT PRIMARY KEY, value TEXT)`,
+						`CREATE TABLE IF NOT EXISTS ${quote_identifier(table_name)} (id TEXT PRIMARY KEY, value TEXT)`,
 					);
 				}
 			});
@@ -246,7 +303,7 @@ export class PostgresInfoSessionManager {
 	 */
 	async getClientInfo(id) {
 		const client_info_result = await this.#client.query(
-			`SELECT value FROM ${this.#table_names.clientInfo} WHERE id=$1`,
+			`SELECT value FROM ${quote_identifier(this.#table_names.clientInfo)} WHERE id=$1`,
 			[id],
 		);
 		const client_info = client_info_result.rows[0].value;
@@ -262,7 +319,7 @@ export class PostgresInfoSessionManager {
 	 */
 	async setClientInfo(id, client_info) {
 		await this.#client.query(
-			`INSERT INTO ${this.#table_names.clientInfo} (id, value) VALUES ($1, $2) ON CONFLICT (id) DO UPDATE SET value = EXCLUDED.value`,
+			`INSERT INTO ${quote_identifier(this.#table_names.clientInfo)} (id, value) VALUES ($1, $2) ON CONFLICT (id) DO UPDATE SET value = EXCLUDED.value`,
 			[id, JSON.stringify(client_info)],
 		);
 	}
@@ -271,7 +328,7 @@ export class PostgresInfoSessionManager {
 	 */
 	async getClientCapabilities(id) {
 		const client_capabilities_result = await this.#client.query(
-			`SELECT value FROM ${this.#table_names.clientCapabilities} WHERE id=$1`,
+			`SELECT value FROM ${quote_identifier(this.#table_names.clientCapabilities)} WHERE id=$1`,
 			[id],
 		);
 		const client_capabilities = client_capabilities_result.rows[0].value;
@@ -290,7 +347,7 @@ export class PostgresInfoSessionManager {
 	 */
 	async setClientCapabilities(id, client_capabilities) {
 		await this.#client.query(
-			`INSERT INTO ${this.#table_names.clientCapabilities} (id, value) VALUES ($1, $2) ON CONFLICT (id) DO UPDATE SET value = EXCLUDED.value`,
+			`INSERT INTO ${quote_identifier(this.#table_names.clientCapabilities)} (id, value) VALUES ($1, $2) ON CONFLICT (id) DO UPDATE SET value = EXCLUDED.value`,
 			[id, JSON.stringify(client_capabilities)],
 		);
 	}
@@ -299,7 +356,7 @@ export class PostgresInfoSessionManager {
 	 */
 	async getLogLevel(id) {
 		const log_level_result = await this.#client.query(
-			`SELECT value FROM ${this.#table_names.logLevel} WHERE id=$1`,
+			`SELECT value FROM ${quote_identifier(this.#table_names.logLevel)} WHERE id=$1`,
 			[id],
 		);
 		const log_level = log_level_result.rows[0].value;
@@ -315,7 +372,7 @@ export class PostgresInfoSessionManager {
 	 */
 	async setLogLevel(id, log_level) {
 		await this.#client.query(
-			`INSERT INTO ${this.#table_names.logLevel} (id, value) VALUES ($1, $2) ON CONFLICT (id) DO UPDATE SET value = EXCLUDED.value`,
+			`INSERT INTO ${quote_identifier(this.#table_names.logLevel)} (id, value) VALUES ($1, $2) ON CONFLICT (id) DO UPDATE SET value = EXCLUDED.value`,
 			[id, JSON.stringify(log_level)],
 		);
 	}
@@ -324,7 +381,7 @@ export class PostgresInfoSessionManager {
 	 */
 	async getSubscriptions(uri) {
 		const subscriptions_result = await this.#client.query(
-			`SELECT id FROM ${this.#table_names.subscriptions} WHERE value=$1`,
+			`SELECT id FROM ${quote_identifier(this.#table_names.subscriptions)} WHERE value=$1`,
 			[uri],
 		);
 		const subscriptions = subscriptions_result.rows[0].value;
@@ -340,7 +397,7 @@ export class PostgresInfoSessionManager {
 	 */
 	async addSubscription(id, uri) {
 		await this.#client.query(
-			`INSERT INTO ${this.#table_names.subscriptions} (id, value) VALUES ($1, $2)`,
+			`INSERT INTO ${quote_identifier(this.#table_names.subscriptions)} (id, value) VALUES ($1, $2)`,
 			[id, uri],
 		);
 	}
@@ -350,7 +407,7 @@ export class PostgresInfoSessionManager {
 	 */
 	async removeSubscription(id, uri) {
 		await this.#client.query(
-			`DELETE FROM ${this.#table_names.subscriptions} WHERE id=$1 AND value=$2`,
+			`DELETE FROM ${quote_identifier(this.#table_names.subscriptions)} WHERE id=$1 AND value=$2`,
 			[id, uri],
 		);
 	}
@@ -361,19 +418,19 @@ export class PostgresInfoSessionManager {
 	async delete(id) {
 		await Promise.all([
 			this.#client.query(
-				`DELETE FROM ${this.#table_names.clientCapabilities} WHERE id=$1`,
+				`DELETE FROM ${quote_identifier(this.#table_names.clientCapabilities)} WHERE id=$1`,
 				[id],
 			),
 			this.#client.query(
-				`DELETE FROM ${this.#table_names.clientInfo} WHERE id=$1`,
+				`DELETE FROM ${quote_identifier(this.#table_names.clientInfo)} WHERE id=$1`,
 				[id],
 			),
 			this.#client.query(
-				`DELETE FROM ${this.#table_names.logLevel} WHERE id=$1`,
+				`DELETE FROM ${quote_identifier(this.#table_names.logLevel)} WHERE id=$1`,
 				[id],
 			),
 			this.#client.query(
-				`DELETE FROM ${this.#table_names.subscriptions} WHERE value=$1`,
+				`DELETE FROM ${quote_identifier(this.#table_names.subscriptions)} WHERE value=$1`,
 				[id],
 			),
 		]);

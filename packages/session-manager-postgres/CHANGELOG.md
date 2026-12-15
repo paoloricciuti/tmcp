@@ -1,5 +1,11 @@
 # @tmcp/session-manager-postgres
 
+## 0.4.1
+
+### Patch Changes
+
+- fix: prevent SQL injection through session ids in `PostgresStreamSessionManager` by hashing session ids into channel names, quoting identifiers and using parameterized `pg_notify` (GHSA-q7gp-76m9-8cc5)
+
 ## 0.4.0
 
 ### Minor Changes
