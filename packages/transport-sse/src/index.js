@@ -64,7 +64,9 @@ function normalize_max_request_body_size(value) {
 async function read_body_with_limit(request, max_size) {
 	const declared_length = Number(request.headers.get('content-length'));
 	if (Number.isFinite(declared_length) && declared_length > max_size) {
-		await request.body?.cancel().catch(() => {});
+		// not awaited: on a cloned (tee'd) body the cancel promise only settles
+		// once the other branch is cancelled too, which would hang forever
+		request.body?.cancel().catch(() => {});
 		return null;
 	}
 	if (!request.body) return '';
@@ -77,7 +79,8 @@ async function read_body_with_limit(request, max_size) {
 		if (done) break;
 		received += value.byteLength;
 		if (received > max_size) {
-			await reader.cancel().catch(() => {});
+			// not awaited, see above
+			reader.cancel().catch(() => {});
 			return null;
 		}
 		text += decoder.decode(value, { stream: true });
@@ -455,7 +458,11 @@ export class SseTransport {
 
 		try {
 			const max_body_size = this.#options.maxRequestBodySize;
-			const text = await read_body_with_limit(request, max_body_size);
+			// read from a clone so the caller can still consume the original body
+			const text = await read_body_with_limit(
+				request.clone(),
+				max_body_size,
+			);
 			if (text === null) {
 				return new Response(
 					JSON.stringify({

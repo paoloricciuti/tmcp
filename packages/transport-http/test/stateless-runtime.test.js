@@ -423,17 +423,15 @@ describe('strict per-request HTTP runtime', () => {
 		 * Builds a request whose body is a stream (no Content-Length), so the
 		 * transport has to enforce the limit while reading.
 		 * @param {Uint8Array[]} chunks
-		 * @param {() => void} [on_cancel]
+		 * @param {() => void} [on_pull]
 		 */
-		function streamed_request(chunks, on_cancel) {
+		function streamed_request(chunks, on_pull) {
 			let i = 0;
 			const body = new ReadableStream({
 				pull(controller) {
+					on_pull?.();
 					if (i < chunks.length) controller.enqueue(chunks[i++]);
 					else controller.close();
-				},
-				cancel() {
-					on_cancel?.();
 				},
 			});
 			return new Request('http://localhost/mcp', {
@@ -467,18 +465,36 @@ describe('strict per-request HTTP runtime', () => {
 			expect(execute).not.toHaveBeenCalled();
 		});
 
-		it('rejects and cancels a streamed body that grows past the limit', async () => {
+		it('rejects a streamed body as soon as it grows past the limit', async () => {
 			const { transport, execute } = create_transport(100);
-			const on_cancel = vi.fn();
+			const on_pull = vi.fn();
 			const chunk = new Uint8Array(64).fill(0x20);
 			const chunks = Array.from({ length: 1000 }, () => chunk);
 			const response = await transport.respond(
-				streamed_request(chunks, on_cancel),
+				streamed_request(chunks, on_pull),
 			);
 
 			expect(response?.status).toBe(413);
-			expect(on_cancel).toHaveBeenCalledOnce();
+			// stops pulling right after crossing the limit instead of draining the body
+			expect(on_pull.mock.calls.length).toBeLessThan(5);
 			expect(execute).not.toHaveBeenCalled();
+		});
+
+		it('leaves the original request body readable', async () => {
+			const { transport, execute } = create_transport(1024);
+			const body = tool_call_body('');
+			const request = new Request('http://localhost/mcp', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body,
+			});
+			const response = await transport.respond(request);
+
+			expect(response?.status).toBe(200);
+			await response?.text();
+			expect(execute).toHaveBeenCalledOnce();
+			expect(request.bodyUsed).toBe(false);
+			await expect(request.text()).resolves.toBe(body);
 		});
 
 		it('accepts a streamed body under the limit', async () => {
