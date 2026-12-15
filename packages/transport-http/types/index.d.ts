@@ -31,6 +31,7 @@ export type HttpTransportOptions = {
     };
     subscriptionManager?: SubscriptionManager;
     disableSse?: boolean;
+    maxRequestBodySize?: number;
 };
 export type SubscriptionRegistration = {
     promise: Promise<boolean>;

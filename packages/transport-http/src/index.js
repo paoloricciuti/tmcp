@@ -26,6 +26,7 @@
  * 	sessionManager?: { streams?: StreamSessionManager, info?: OptionalizeSessionManager<InfoSessionManager> }
  * 	subscriptionManager?: SubscriptionManager
  * 	disableSse?: boolean
+ * 	maxRequestBodySize?: number
  * }} HttpTransportOptions
  */
 
@@ -72,6 +73,68 @@ function is_json_content_type(content_type) {
 	return (
 		content_type.split(';')[0].trim().toLowerCase() === 'application/json'
 	);
+}
+
+/**
+ * Default cap for POST request bodies (4 MiB).
+ */
+const DEFAULT_MAX_REQUEST_BODY_SIZE = 4 * 1024 * 1024;
+
+/**
+ * @param {unknown} value
+ * @returns {number}
+ */
+function normalize_max_request_body_size(value) {
+	if (value === undefined) return DEFAULT_MAX_REQUEST_BODY_SIZE;
+	if (
+		typeof value !== 'number' ||
+		Number.isNaN(value) ||
+		value < 0 ||
+		(Number.isFinite(value) && !Number.isInteger(value))
+	) {
+		throw new TypeError(
+			'`maxRequestBodySize` must be a non-negative integer number of bytes (or Infinity to disable the limit)',
+		);
+	}
+	return value;
+}
+
+/**
+ * Reads the request body as text without ever buffering more than
+ * `max_size` bytes. A declared `Content-Length` above the limit is rejected
+ * before reading; otherwise the stream is consumed chunk by chunk and cancelled
+ * as soon as the limit is exceeded (covers chunked bodies and lying headers).
+ *
+ * @param {Request} request
+ * @param {number} max_size
+ * @returns {Promise<string | null>} the body text, or `null` if it exceeds `max_size`
+ */
+async function read_body_with_limit(request, max_size) {
+	const declared_length = Number(request.headers.get('content-length'));
+	if (Number.isFinite(declared_length) && declared_length > max_size) {
+		// not awaited: on a cloned (tee'd) body the cancel promise only settles
+		// once the other branch is cancelled too, which would hang forever
+		request.body?.cancel().catch(() => {});
+		return null;
+	}
+	if (!request.body) return '';
+	const reader = request.body.getReader();
+	const decoder = new TextDecoder();
+	let received = 0;
+	let text = '';
+	for (;;) {
+		const { done, value } = await reader.read();
+		if (done) break;
+		received += value.byteLength;
+		if (received > max_size) {
+			// not awaited, see above
+			reader.cancel().catch(() => {});
+			return null;
+		}
+		text += decoder.decode(value, { stream: true });
+	}
+	text += decoder.decode();
+	return text;
 }
 
 /**
@@ -137,6 +200,7 @@ export class HttpTransport {
 			cors,
 			allowedOrigins,
 			disableSse,
+			maxRequestBodySize,
 			subscriptionManager: _subscriptionManager,
 			sessionManager: _sessionManager = {
 				streams: new InMemoryStreamSessionManager(),
@@ -176,6 +240,8 @@ export class HttpTransport {
 			allowedOrigins,
 			sessionManager,
 			disableSse,
+			maxRequestBodySize:
+				normalize_max_request_body_size(maxRequestBodySize),
 		};
 		this.#path = path;
 		this.#subscription_manager = subscriptionManager;
@@ -722,10 +788,30 @@ export class HttpTransport {
 			);
 		}
 
+		const max_body_size = this.#options.maxRequestBodySize;
+
 		/** @type {unknown} */
 		let parsed_body;
 		try {
-			parsed_body = await request.json();
+			// read from a clone so the caller can still consume the original body
+			const text = await read_body_with_limit(
+				request.clone(),
+				max_body_size,
+			);
+			if (text === null) {
+				return this.#json_rpc_error(
+					413,
+					null,
+					-32600,
+					'Payload Too Large',
+					`Request body exceeds maxRequestBodySize (${max_body_size} bytes)`,
+					header_is_per_request
+						? undefined
+						: request.headers.get('mcp-session-id') ||
+								this.#options.getSessionId(),
+				);
+			}
+			parsed_body = JSON.parse(text);
 		} catch (error) {
 			const session_id = header_is_per_request
 				? undefined

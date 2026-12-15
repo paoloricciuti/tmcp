@@ -26,6 +26,7 @@ export type SseTransportOptions = {
         streams?: StreamSessionManager;
         info?: OptionalizeSessionManager<InfoSessionManager>;
     };
+    maxRequestBodySize?: number;
 };
 import type { McpServer } from "tmcp";
 import type { OAuth } from "@tmcp/auth";

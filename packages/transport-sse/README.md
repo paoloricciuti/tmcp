@@ -214,10 +214,13 @@ interface SseTransportOptions {
 		streams?: StreamSessionManager;
 		info?: InfoSessionManager;
 	}; // Provide custom managers; defaults to in-memory implementations
+	maxRequestBodySize?: number; // Max POST body size in bytes (default: 4 MiB)
 }
 ```
 
 By default the transport instantiates the in-memory managers. You can mix different backends (for example, Durable Objects for streaming with Redis for metadata) by supplying only the field you want to override.
+
+POST bodies are capped at `maxRequestBodySize` bytes (default `4 * 1024 * 1024`). Requests whose `Content-Length` exceeds the limit, or whose streamed body grows past it, are rejected with `413 Payload Too Large` without buffering the rest of the body. Set it to `Infinity` to disable the limit (for example, when a reverse proxy already enforces one).
 
 #### Methods
 

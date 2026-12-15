@@ -1,5 +1,11 @@
 # @tmcp/transport-http
 
+## 0.9.3
+
+### Patch Changes
+
+- fix: cap POST request body size (new `maxRequestBodySize` option, default 4 MiB) and respond with `413 Payload Too Large` instead of buffering unbounded bodies in memory
+
 ## 0.9.2
 
 ### Patch Changes
