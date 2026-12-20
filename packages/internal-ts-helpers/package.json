@@ -14,7 +14,7 @@
 	"keywords": [],
 	"author": "",
 	"license": "ISC",
-	"packageManager": "pnpm@11.2.2",
+	"packageManager": "pnpm@11.29.1",
 	"type": "module",
 	"devDependencies": {
 		"@types/node": "^24.1.0",
