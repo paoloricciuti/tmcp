@@ -33,7 +33,7 @@
 			"import": "./src/index.js"
 		}
 	},
-	"packageManager": "pnpm@11.2.2",
+	"packageManager": "pnpm@11.29.1",
 	"type": "module",
 	"publishConfig": {
 		"access": "public"
